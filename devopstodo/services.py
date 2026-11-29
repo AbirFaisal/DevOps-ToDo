@@ -5,12 +5,13 @@ from __future__ import annotations
 import re
 import secrets
 import sqlite3
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from .db import connection, utcnow
+from .db import connection, utcnow, write_connection
 from .errors import ConflictError, ForbiddenError, InvalidError, NotFoundError, UnauthorizedError
 from .security import (
     API_TOKEN_PREFIX,
+    DUMMY_PASSWORD_HASH,
     constant_time_equals,
     generate_api_token,
     hash_api_token,
@@ -147,12 +148,12 @@ def list_users(settings) -> List[Dict[str, Any]]:
 def ensure_builtin_users(settings) -> None:
     """Create/sync the configured admin and the MCP agent account."""
     now = utcnow()
-    with connection(settings) as conn:
+    with write_connection(settings) as conn:
         row = conn.execute(
             "SELECT * FROM users WHERE username = ?", (settings.admin_username,)
         ).fetchone()
-        password_hash = hash_password(settings.admin_password)
         if row is None:
+            password_hash = hash_password(settings.admin_password)
             conn.execute(
                 """INSERT INTO users (username, password_hash, display_name, role, is_active, created_at, updated_at)
                    VALUES (?, ?, ?, 'admin', 1, ?, ?)""",
@@ -165,12 +166,34 @@ def ensure_builtin_users(settings) -> None:
                 ),
             )
         else:
-            conn.execute(
-                """UPDATE users
-                   SET password_hash = ?, display_name = ?, role = 'admin', is_active = 1, updated_at = ?
-                   WHERE id = ?""",
-                (password_hash, settings.admin_display_name, now, row["id"]),
+            password_changed = not verify_password(
+                row["password_hash"], settings.admin_password
             )
+            meta_changed = (
+                row["display_name"] != settings.admin_display_name
+                or row["role"] != "admin"
+                or not row["is_active"]
+            )
+            if password_changed:
+                conn.execute(
+                    """UPDATE users
+                       SET password_hash = ?, display_name = ?, role = 'admin',
+                           is_active = 1, token_version = token_version + 1, updated_at = ?
+                       WHERE id = ?""",
+                    (
+                        hash_password(settings.admin_password),
+                        settings.admin_display_name,
+                        now,
+                        row["id"],
+                    ),
+                )
+            elif meta_changed:
+                conn.execute(
+                    """UPDATE users
+                       SET display_name = ?, role = 'admin', is_active = 1, updated_at = ?
+                       WHERE id = ?""",
+                    (settings.admin_display_name, now, row["id"]),
+                )
 
         if settings.mcp_enabled and settings.mcp_agent_username.casefold() != settings.admin_username.casefold():
             agent = conn.execute(
@@ -188,7 +211,7 @@ def ensure_builtin_users(settings) -> None:
                         now,
                     ),
                 )
-            else:
+            elif agent["role"] != "user" or not agent["is_active"]:
                 # The account backing the shared MCP token is config-managed:
                 # keep it usable and non-admin like the startup admin sync.
                 conn.execute(
@@ -197,16 +220,24 @@ def ensure_builtin_users(settings) -> None:
                 )
 
 
-def authenticate_user(settings, username: str, password: str) -> Optional[Dict[str, Any]]:
+def authenticate_login(
+    settings, username: str, password: str
+) -> Optional[Tuple[Dict[str, Any], int]]:
     with connection(settings) as conn:
         row = conn.execute(
             "SELECT * FROM users WHERE username = ?", (username.strip(),)
         ).fetchone()
-        if row is None or not row["is_active"]:
-            return None
-        if not verify_password(row["password_hash"], password):
-            return None
-        return public_user(settings, row)
+    if row is None or not row["is_active"]:
+        verify_password(DUMMY_PASSWORD_HASH, password)
+        return None
+    if not verify_password(row["password_hash"], password):
+        return None
+    return public_user(settings, row), int(row["token_version"])
+
+
+def authenticate_user(settings, username: str, password: str) -> Optional[Dict[str, Any]]:
+    authenticated = authenticate_login(settings, username, password)
+    return None if authenticated is None else authenticated[0]
 
 
 def validate_password(settings, password: str) -> str:
@@ -252,7 +283,7 @@ def create_user(
     role = _validate_role(role)
     now = utcnow()
     try:
-        with connection(settings) as conn:
+        with write_connection(settings) as conn:
             cur = conn.execute(
                 """INSERT INTO users (username, password_hash, display_name, role, is_active, created_at, updated_at)
                    VALUES (?, ?, ?, ?, 1, ?, ?)""",
@@ -275,7 +306,7 @@ def update_user(
     is_active: Optional[bool] = None,
     password: Optional[str] = None,
 ) -> Dict[str, Any]:
-    with connection(settings) as conn:
+    with write_connection(settings) as conn:
         row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
         if row is None:
             raise NotFoundError("User not found")
@@ -305,7 +336,7 @@ def update_user(
             sets.append("display_name = ?")
             values.append(
                 _clean_text(display_name, "Display name", MAX_DISPLAY_NAME)
-                or row["display_name"]
+                or row["username"]
             )
         if role is not None:
             new_role = _validate_role(role)
@@ -322,6 +353,7 @@ def update_user(
             validate_password(settings, password)
             sets.append("password_hash = ?")
             values.append(hash_password(password))
+            sets.append("token_version = token_version + 1")
 
         if sets:
             sets.append("updated_at = ?")
@@ -334,7 +366,7 @@ def update_user(
 
 
 def delete_user(settings, actor: Dict[str, Any], user_id: int) -> None:
-    with connection(settings) as conn:
+    with write_connection(settings) as conn:
         row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
         if row is None:
             raise NotFoundError("User not found")
@@ -359,12 +391,18 @@ def delete_user(settings, actor: Dict[str, Any], user_id: int) -> None:
 def create_api_token(
     settings, actor: Dict[str, Any], name: str, user_id: Optional[int] = None
 ) -> Dict[str, Any]:
-    target_id = actor["id"] if user_id is None else _clamp_int(user_id, 0, 0, 2**31 - 1)
+    if user_id is None:
+        target_id = actor["id"]
+    else:
+        try:
+            target_id = int(user_id)
+        except (TypeError, ValueError) as exc:
+            raise InvalidError("Invalid user_id") from exc
     if target_id != actor["id"] and actor["role"] != "admin":
         raise ForbiddenError("Only admins can create tokens for other users")
     name = _clean_text(name, "Token name", MAX_TOKEN_NAME, required=True)
 
-    with connection(settings) as conn:
+    with write_connection(settings) as conn:
         target = conn.execute("SELECT * FROM users WHERE id = ?", (target_id,)).fetchone()
         if target is None:
             raise NotFoundError("User not found")
@@ -404,7 +442,7 @@ def list_api_tokens(
 
 
 def revoke_api_token(settings, actor: Dict[str, Any], token_id: int) -> None:
-    with connection(settings) as conn:
+    with write_connection(settings) as conn:
         row = conn.execute(
             "SELECT * FROM api_tokens WHERE id = ?", (token_id,)
         ).fetchone()
@@ -421,7 +459,11 @@ def resolve_request_token(settings, token: Optional[str]) -> Optional[Dict[str, 
         return None
     token = token.strip()
 
-    if settings.mcp_api_token and constant_time_equals(token, settings.mcp_api_token):
+    if (
+        settings.mcp_enabled
+        and settings.mcp_api_token
+        and constant_time_equals(token, settings.mcp_api_token)
+    ):
         row = get_user_by_username(settings, settings.mcp_agent_username)
         if row is None or not row["is_active"]:
             return None
@@ -431,24 +473,37 @@ def resolve_request_token(settings, token: Optional[str]) -> Optional[Dict[str, 
         return None
 
     token_hash = hash_api_token(token)
-    now = utcnow()
     with connection(settings) as conn:
         row = conn.execute(
             """SELECT u.* FROM api_tokens t JOIN users u ON u.id = t.user_id
                WHERE t.token_hash = ? AND u.is_active = 1""",
             (token_hash,),
         ).fetchone()
-        if row is None:
-            return None
+    if row is None:
+        return None
+    now = utcnow()
+    with write_connection(settings) as conn:
         conn.execute(
             "UPDATE api_tokens SET last_used_at = ? WHERE token_hash = ?", (now, token_hash)
         )
-        return public_user(settings, row)
+    return public_user(settings, row)
 
 
 # --------------------------------------------------------------------------- #
 # Projects
 # --------------------------------------------------------------------------- #
+
+def _project_dict(row: sqlite3.Row, issue_count: Optional[int] = None) -> Dict[str, Any]:
+    return {
+        "id": row["id"],
+        "key": row["key"],
+        "name": row["name"],
+        "description": row["description"],
+        "position": row["position"],
+        "created_at": row["created_at"],
+        "issue_count": row["issue_count"] if issue_count is None else issue_count,
+    }
+
 
 def _resolve_project(conn, project_ref: Any) -> sqlite3.Row:
     text = str(project_ref).strip()
@@ -469,11 +524,11 @@ def _resolve_project(conn, project_ref: Any) -> sqlite3.Row:
 def list_projects(settings) -> List[Dict[str, Any]]:
     with connection(settings) as conn:
         rows = conn.execute(
-            """SELECT p.*,
+            """SELECT p.id, p.key, p.name, p.description, p.position, p.created_at,
                       (SELECT COUNT(*) FROM issues i WHERE i.project_id = p.id) AS issue_count
                FROM projects p ORDER BY p.position ASC, p.name COLLATE NOCASE ASC"""
         ).fetchall()
-        return [dict(row) for row in rows]
+        return [_project_dict(row) for row in rows]
 
 
 def get_project(settings, project_ref: Any) -> Dict[str, Any]:
@@ -482,9 +537,7 @@ def get_project(settings, project_ref: Any) -> Dict[str, Any]:
         count = conn.execute(
             "SELECT COUNT(*) FROM issues WHERE project_id = ?", (row["id"],)
         ).fetchone()[0]
-        data = dict(row)
-        data["issue_count"] = count
-        return data
+        return _project_dict(row, issue_count=count)
 
 
 def _derive_key(conn, name: str) -> str:
@@ -520,7 +573,7 @@ def create_project(
 ) -> Dict[str, Any]:
     name = _clean_text(name, "Project name", 80, required=True)
     description = _clean_text(description, "Description", MAX_DESCRIPTION)
-    with connection(settings) as conn:
+    with write_connection(settings) as conn:
         position = (
             conn.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM projects").fetchone()[0]
         )
@@ -536,9 +589,7 @@ def create_project(
         row = conn.execute(
             "SELECT * FROM projects WHERE id = ?", (cur.lastrowid,)
         ).fetchone()
-        data = dict(row)
-        data["issue_count"] = 0
-        return data
+        return _project_dict(row, issue_count=0)
 
 
 def update_project(
@@ -548,7 +599,7 @@ def update_project(
     key: Optional[str] = None,
     description: Optional[str] = None,
 ) -> Dict[str, Any]:
-    with connection(settings) as conn:
+    with write_connection(settings) as conn:
         row = conn.execute(
             "SELECT * FROM projects WHERE id = ?", (project_id,)
         ).fetchone()
@@ -579,13 +630,11 @@ def update_project(
         count = conn.execute(
             "SELECT COUNT(*) FROM issues WHERE project_id = ?", (project_id,)
         ).fetchone()[0]
-        data = dict(row)
-        data["issue_count"] = count
-        return data
+        return _project_dict(row, issue_count=count)
 
 
 def delete_project(settings, project_id: int) -> None:
-    with connection(settings) as conn:
+    with write_connection(settings) as conn:
         row = conn.execute(
             "SELECT * FROM projects WHERE id = ?", (project_id,)
         ).fetchone()
@@ -618,10 +667,15 @@ def list_issues(
             params.append(normalize_choice(severity, settings.severities, "severity"))
         if query and query.strip():
             needle = "%" + query.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-            sql += " AND (i.finding LIKE ? ESCAPE '\\' OR i.repro LIKE ? ESCAPE '\\' OR i.details LIKE ? ESCAPE '\\')"
-            params.extend([needle, needle, needle])
+            sql += (
+                " AND ((p.key || '-' || i.seq) LIKE ? ESCAPE '\\'"
+                " OR i.finding LIKE ? ESCAPE '\\'"
+                " OR i.repro LIKE ? ESCAPE '\\'"
+                " OR i.details LIKE ? ESCAPE '\\')"
+            )
+            params.extend([needle, needle, needle, needle])
         sql += " ORDER BY i.seq ASC LIMIT ?"
-        params.append(_clamp_int(limit, settings.page_size, 1, 1000))
+        params.append(_clamp_int(limit, settings.page_size, 1, 2000))
         rows = conn.execute(sql, params).fetchall()
         return [_issue_dict(row) for row in rows]
 
@@ -651,19 +705,17 @@ def get_issue(settings, ref: Any) -> Dict[str, Any]:
         return _issue_dict(resolve_issue(conn, ref))
 
 
-def create_issue(
+def _prepare_issue_fields(
     settings,
-    actor_id: Optional[int],
-    project_ref: Any,
-    finding: str,
+    finding: Any,
     severity: Optional[str] = None,
     status: Optional[str] = None,
-    repro: str = "",
-    details: str = "",
-) -> Dict[str, Any]:
-    finding = _clean_text(finding, "Finding", MAX_TITLE, required=True)
-    repro = _clean_text(repro, "Repro", MAX_REPRO)
-    details = _clean_text(details, "Details", MAX_DETAILS)
+    repro: Any = "",
+    details: Any = "",
+) -> Tuple[str, str, str, str, str]:
+    clean_finding = _clean_text(finding, "Finding", MAX_TITLE, required=True)
+    clean_repro = _clean_text(repro, "Repro", MAX_REPRO)
+    clean_details = _clean_text(details, "Details", MAX_DETAILS)
     severity_value = normalize_choice(
         severity if severity not in (None, "") else settings.default_severity,
         settings.severities,
@@ -674,41 +726,119 @@ def create_issue(
         settings.statuses,
         "status",
     )
+    return clean_finding, clean_repro, clean_details, severity_value, status_value
 
-    last_error: Optional[Exception] = None
-    for _ in range(3):
+
+def _allocate_next_seq(conn, project_id: int) -> int:
+    conn.execute(
+        "UPDATE projects SET next_seq = next_seq + 1 WHERE id = ?", (project_id,)
+    )
+    return conn.execute(
+        "SELECT next_seq FROM projects WHERE id = ?", (project_id,)
+    ).fetchone()[0]
+
+
+def create_issue(
+    settings,
+    actor_id: Optional[int],
+    project_ref: Any,
+    finding: str,
+    severity: Optional[str] = None,
+    status: Optional[str] = None,
+    repro: str = "",
+    details: str = "",
+) -> Dict[str, Any]:
+    clean_finding, clean_repro, clean_details, severity_value, status_value = (
+        _prepare_issue_fields(settings, finding, severity, status, repro, details)
+    )
+    with write_connection(settings) as conn:
+        project = _resolve_project(conn, project_ref)
+        seq = _allocate_next_seq(conn, project["id"])
+        now = utcnow()
+        cur = conn.execute(
+            """INSERT INTO issues
+               (project_id, seq, finding, repro, details, severity, status,
+                created_by, updated_by, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                project["id"],
+                seq,
+                clean_finding,
+                clean_repro,
+                clean_details,
+                severity_value,
+                status_value,
+                actor_id,
+                actor_id,
+                now,
+                now,
+            ),
+        )
+        row = conn.execute(
+            ISSUE_SELECT + " WHERE i.id = ?", (cur.lastrowid,)
+        ).fetchone()
+        return _issue_dict(row)
+
+
+def bulk_create_issues(
+    settings,
+    actor_id: Optional[int],
+    project_ref: Any,
+    items: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    if not isinstance(items, list) or not items:
+        raise InvalidError("issues must be a non-empty list")
+    if len(items) > 100:
+        raise InvalidError("At most 100 issues can be created at once")
+
+    prepared: List[Tuple[str, str, str, str, str]] = []
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise InvalidError(f"issues[{index}] must be an object")
         try:
-            with connection(settings) as conn:
-                project = _resolve_project(conn, project_ref)
-                now = utcnow()
-                cur = conn.execute(
-                    """INSERT INTO issues
-                       (project_id, seq, finding, repro, details, severity, status,
-                        created_by, updated_by, created_at, updated_at)
-                       VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM issues WHERE project_id = ?),
-                               ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        project["id"],
-                        project["id"],
-                        finding,
-                        repro,
-                        details,
-                        severity_value,
-                        status_value,
-                        actor_id,
-                        actor_id,
-                        now,
-                        now,
-                    ),
+            prepared.append(
+                _prepare_issue_fields(
+                    settings,
+                    finding=item.get("finding", ""),
+                    severity=item.get("severity"),
+                    status=item.get("status"),
+                    repro=item.get("repro", ""),
+                    details=item.get("details", ""),
                 )
-                row = conn.execute(
-                    ISSUE_SELECT + " WHERE i.id = ?", (cur.lastrowid,)
-                ).fetchone()
-                return _issue_dict(row)
-        except sqlite3.IntegrityError as exc:
-            last_error = exc
-            continue
-    raise ConflictError("Could not allocate an issue number; please retry") from last_error
+            )
+        except InvalidError as exc:
+            raise InvalidError(f"issues[{index}]: {exc.message}") from exc
+
+    with write_connection(settings) as conn:
+        project = _resolve_project(conn, project_ref)
+        now = utcnow()
+        created: List[Dict[str, Any]] = []
+        for clean_finding, clean_repro, clean_details, severity_value, status_value in prepared:
+            seq = _allocate_next_seq(conn, project["id"])
+            cur = conn.execute(
+                """INSERT INTO issues
+                   (project_id, seq, finding, repro, details, severity, status,
+                    created_by, updated_by, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    project["id"],
+                    seq,
+                    clean_finding,
+                    clean_repro,
+                    clean_details,
+                    severity_value,
+                    status_value,
+                    actor_id,
+                    actor_id,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                ISSUE_SELECT + " WHERE i.id = ?", (cur.lastrowid,)
+            ).fetchone()
+            created.append(_issue_dict(row))
+        return created
 
 
 def update_issue(
@@ -739,7 +869,7 @@ def update_issue(
         sets.append("status = ?")
         values.append(normalize_choice(status, settings.statuses, "status"))
 
-    with connection(settings) as conn:
+    with write_connection(settings) as conn:
         row = resolve_issue(conn, ref)
         if not sets:
             return _issue_dict(row)
@@ -750,7 +880,9 @@ def update_issue(
         return _issue_dict(row)
 
 
-def delete_issue(settings, ref: Any) -> None:
-    with connection(settings) as conn:
+def delete_issue(settings, ref: Any) -> Dict[str, Any]:
+    with write_connection(settings) as conn:
         row = resolve_issue(conn, ref)
+        deleted = _issue_dict(row)
         conn.execute("DELETE FROM issues WHERE id = ?", (row["id"],))
+        return deleted

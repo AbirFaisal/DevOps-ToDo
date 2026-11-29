@@ -41,7 +41,11 @@ def get_current_user(request: Request) -> dict:
             except (TypeError, ValueError):
                 user_id = 0
             row = services.get_user_by_id(settings, user_id) if user_id else None
-            if row is not None and row["is_active"]:
+            if (
+                row is not None
+                and row["is_active"]
+                and payload.get("tv") == row["token_version"]
+            ):
                 user = services.public_user(settings, row)
 
     if user is None:

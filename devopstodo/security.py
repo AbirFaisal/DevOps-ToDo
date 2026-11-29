@@ -13,6 +13,13 @@ import jwt
 
 PBKDF2_ITERATIONS = 600_000
 API_TOKEN_PREFIX = "dtd_"
+# Precomputed dummy hash used when authenticating unknown/inactive users so
+# response latency does not reveal whether an account exists.
+DUMMY_PASSWORD_HASH = (
+    f"pbkdf2_sha256${PBKDF2_ITERATIONS}$"
+    "AAAAAAAAAAAAAAAAAAAAAA$"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+)
 
 
 def _b64encode(value: bytes) -> str:
@@ -45,12 +52,14 @@ def verify_password(stored: str, password: str) -> bool:
         return False
 
 
-def create_access_token(settings, user: dict) -> str:
+def create_access_token(settings, user: dict, token_version: Optional[int] = None) -> str:
     now = datetime.now(timezone.utc)
+    tv = int(user.get("token_version", 0)) if token_version is None else int(token_version)
     payload = {
         "sub": str(user["id"]),
         "username": user["username"],
         "role": user["role"],
+        "tv": tv,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(minutes=settings.token_expire_minutes)).timestamp()),
     }

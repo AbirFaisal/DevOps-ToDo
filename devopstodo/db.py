@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS users (
     display_name    TEXT NOT NULL DEFAULT '',
     role            TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
     is_active       INTEGER NOT NULL DEFAULT 1,
+    token_version   INTEGER NOT NULL DEFAULT 0,
     created_at      TEXT NOT NULL,
     updated_at      TEXT NOT NULL
 );
@@ -26,6 +27,7 @@ CREATE TABLE IF NOT EXISTS projects (
     name            TEXT NOT NULL,
     description     TEXT NOT NULL DEFAULT '',
     position        INTEGER NOT NULL DEFAULT 0,
+    next_seq        INTEGER NOT NULL DEFAULT 0,
     created_at      TEXT NOT NULL
 );
 
@@ -48,6 +50,8 @@ CREATE TABLE IF NOT EXISTS issues (
 CREATE INDEX IF NOT EXISTS idx_issues_project ON issues(project_id, seq);
 CREATE INDEX IF NOT EXISTS idx_issues_status ON issues(status);
 CREATE INDEX IF NOT EXISTS idx_issues_severity ON issues(severity);
+CREATE INDEX IF NOT EXISTS idx_issues_project_status ON issues(project_id, status COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_issues_project_severity ON issues(project_id, severity COLLATE NOCASE);
 
 CREATE TABLE IF NOT EXISTS api_tokens (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -67,6 +71,38 @@ def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    return {row[1] for row in rows}
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version < 1:
+        if "token_version" not in _table_columns(conn, "users"):
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"
+            )
+        if "next_seq" not in _table_columns(conn, "projects"):
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN next_seq INTEGER NOT NULL DEFAULT 0"
+            )
+        conn.execute(
+            """UPDATE projects
+               SET next_seq = MAX(
+                   next_seq,
+                   COALESCE((SELECT MAX(seq) FROM issues WHERE issues.project_id = projects.id), 0)
+               )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_issues_project_status ON issues(project_id, status COLLATE NOCASE)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_issues_project_severity ON issues(project_id, severity COLLATE NOCASE)"
+        )
+        conn.execute("PRAGMA user_version = 1")
+
+
 def init_db(db_path: str) -> None:
     path = Path(db_path)
     if path.parent and not path.parent.exists():
@@ -76,13 +112,31 @@ def init_db(db_path: str) -> None:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA foreign_keys = ON")
         conn.executescript(SCHEMA)
+        _migrate(conn)
         conn.commit()
     finally:
         conn.close()
 
 
 @contextmanager
-def connection(settings) -> Iterator[sqlite3.Connection]:
+def connection(settings, immediate: bool = False) -> Iterator[sqlite3.Connection]:
+    if immediate:
+        conn = sqlite3.connect(settings.db_path, timeout=15, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn
+            if conn.in_transaction:
+                conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+        return
+
     conn = sqlite3.connect(settings.db_path, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
@@ -94,3 +148,8 @@ def connection(settings) -> Iterator[sqlite3.Connection]:
         raise
     finally:
         conn.close()
+
+
+def write_connection(settings):
+    """Context manager acquiring an IMMEDIATE SQLite write transaction."""
+    return connection(settings, immediate=True)

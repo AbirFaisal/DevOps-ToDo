@@ -36,7 +36,7 @@ def main(argv=None) -> int:
         return 1
 
     host = args.host or settings.host
-    port = args.port or settings.port
+    port = settings.port if args.port is None else args.port
     app = create_app(settings)
 
     shown_host = "localhost" if host in ("0.0.0.0", "::") else host

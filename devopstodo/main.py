@@ -77,6 +77,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         openapi_url=None,
     )
     app.state.settings = settings
+    app.state.login_limiter = auth.LoginRateLimiter()
     app.add_middleware(SecurityHeadersMiddleware)
 
     @app.exception_handler(AppError)

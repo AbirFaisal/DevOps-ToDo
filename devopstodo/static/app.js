@@ -46,6 +46,7 @@
   let chipMenu = null;
   let toastTimer = null;
   let sessionExpired = false;
+  let issuesRequestSeq = 0;
 
   // ------------------------------------------------------------------ boot
   document.addEventListener('DOMContentLoaded', init);
@@ -67,7 +68,7 @@
       'user-menu-btn', 'user-menu', 'menu-user', 'menu-users', 'menu-projects',
       'tabs', 'add-project-btn', 'board-view', 'board-title', 'board-subtitle',
       'search-input', 'severity-filter', 'status-filter', 'new-issue-btn',
-      'issues-body', 'issues-empty', 'issues-table', 'users-view', 'users-body',
+      'issues-body', 'issues-empty', 'users-view', 'users-body',
       'users-empty', 'new-user-btn', 'projects-view', 'projects-body',
       'projects-empty', 'new-project-btn', 'tokens-view', 'tokens-body',
       'tokens-empty', 'new-token-btn', 'token-note', 'modal-root', 'toast',
@@ -77,7 +78,6 @@
       els[camel] = document.getElementById(id);
     }
     els.issuesTable = document.querySelector('.issues-table');
-    els.issueTableWrap = els.issuesTable.closest('.table-wrap');
   }
 
   function bindEvents() {
@@ -184,6 +184,7 @@
 
   // -------------------------------------------------------------- sessions
   async function restoreSession() {
+    sessionExpired = false;
     try {
       state.user = await api('/api/auth/me');
       state.meta = await api('/api/meta');
@@ -195,9 +196,11 @@
       if (target) await openProject(target.id);
       else showNoProjects();
     } catch (err) {
-      clearSession();
-      showLogin();
-      if (!sessionExpired) setLoginError(err.message);
+      if (!sessionExpired) {
+        clearSession();
+        showLogin();
+        setLoginError(err.message);
+      }
     }
   }
 
@@ -216,6 +219,7 @@
         method: 'POST',
         body: { username, password },
       });
+      sessionExpired = false;
       state.token = result.access_token;
       localStorage.setItem(TOKEN_KEY, state.token);
       state.user = result.user;
@@ -236,9 +240,14 @@
   }
 
   function handleExpiredSession() {
+    const wasSignedIn = Boolean(state.user);
     sessionExpired = true;
     clearSession();
+    closeChipMenu();
+    closeUserMenu();
+    if (activeModal) activeModal.close();
     showLogin();
+    if (wasSignedIn) setLoginError('Your session expired. Please sign in again.');
   }
 
   function clearSession() {
@@ -427,12 +436,17 @@
 
   // ---------------------------------------------------------------- issues
   async function loadIssues() {
-    if (!state.projectId) return;
+    const projectId = state.projectId;
+    if (!projectId) return;
+    const requestId = ++issuesRequestSeq;
     try {
       const limit = state.meta?.page_size || 200;
-      state.issues = await api(`/api/projects/${state.projectId}/issues?limit=${limit}`);
+      const issues = await api(`/api/projects/${projectId}/issues?limit=${limit}`);
+      if (requestId !== issuesRequestSeq || state.projectId !== projectId) return;
+      state.issues = issues;
       renderIssues();
     } catch (err) {
+      if (requestId !== issuesRequestSeq || state.projectId !== projectId) return;
       toast(err.message, 'error');
     }
   }
@@ -464,7 +478,12 @@
 
     const parts = [];
     if (project.description) parts.push(project.description);
-    parts.push(`${total} issue${total === 1 ? '' : 's'}`);
+    const projectTotal = Math.max(total, Number(project.issue_count || 0));
+    if (projectTotal > total) {
+      parts.push(`showing first ${total} of ${projectTotal} issues`);
+    } else {
+      parts.push(`${total} issue${total === 1 ? '' : 's'}`);
+    }
     if (filtered.length !== total) parts.push(`${filtered.length} shown`);
     parts.push(project.key);
     els.boardSubtitle.textContent = parts.join(' · ');
@@ -634,8 +653,18 @@
     });
     if (isEdit) finding.value = issue.finding;
 
-    const severity = selectInput('severity', state.meta.severities, isEdit ? issue.severity : state.meta.severities[0]);
-    const status = selectInput('status', state.meta.statuses, isEdit ? issue.status : state.meta.statuses[0]);
+    const severity = selectInput(
+      'severity',
+      state.meta.severities,
+      isEdit ? issue.severity : state.meta.severities[0],
+      isEdit
+    );
+    const status = selectInput(
+      'status',
+      state.meta.statuses,
+      isEdit ? issue.status : state.meta.statuses[0],
+      isEdit
+    );
 
     const repro = el('input', {
       name: 'repro',
@@ -682,7 +711,17 @@
       setBusy(save, true);
       try {
         if (isEdit) {
-          const updated = await api(`/api/issues/${issue.id}`, { method: 'PATCH', body: payload });
+          const patch = {};
+          if (payload.finding !== issue.finding) patch.finding = payload.finding;
+          if (payload.repro !== (issue.repro || '')) patch.repro = payload.repro;
+          if (payload.details.trim() !== (issue.details || '')) patch.details = payload.details;
+          if (payload.severity !== issue.severity) patch.severity = payload.severity;
+          if (payload.status !== issue.status) patch.status = payload.status;
+          if (Object.keys(patch).length === 0) {
+            modal.close();
+            return;
+          }
+          const updated = await api(`/api/issues/${issue.id}`, { method: 'PATCH', body: patch });
           const index = state.issues.findIndex((item) => item.id === issue.id);
           if (index >= 0) state.issues[index] = updated;
           modal.close();
@@ -864,12 +903,13 @@
     const displayName = el('input', { name: 'display_name', maxlength: '120', placeholder: 'Jane Doe' });
     if (isEdit) displayName.value = user.display_name || '';
 
+    const minPasswordLen = state.meta?.min_password_length || 8;
     const password = el('input', {
       name: 'password',
       type: 'password',
       maxlength: '256',
       autocomplete: 'new-password',
-      placeholder: isEdit ? 'Leave blank to keep the current password' : 'At least 8 characters',
+      placeholder: isEdit ? 'Leave blank to keep the current password' : `At least ${minPasswordLen} characters`,
     });
 
     const role = selectInput('role', ['user', 'admin'], isEdit ? user.role : 'user');
@@ -1066,11 +1106,12 @@
       if (keyValue) payload.key = keyValue;
       setBusy(save, true);
       try {
+        let created = null;
         if (isEdit) {
           await api(`/api/projects/${project.id}`, { method: 'PATCH', body: payload });
           toast(`Updated ${payload.name}`, 'success');
         } else {
-          const created = await api('/api/projects', { method: 'POST', body: payload });
+          created = await api('/api/projects', { method: 'POST', body: payload });
           toast(`Created ${created.name}`, 'success');
         }
         modal.close();
@@ -1078,8 +1119,8 @@
         const wasEmpty = !state.projectId;
         await loadProjects();
         renderProjects();
-        if (!isEdit && stayOnBoard && wasEmpty) {
-          await openProject(state.projects[state.projects.length - 1].id);
+        if (!isEdit && created && stayOnBoard && wasEmpty) {
+          await openProject(created.id);
           return;
         }
         if (isEdit && state.projectId === project.id) {
@@ -1124,11 +1165,18 @@
         await api(`/api/projects/${project.id}`, { method: 'DELETE' });
         modal.close();
         const wasActive = state.projectId === project.id;
+        const onBoard = state.view === 'board';
         await loadProjects();
         renderProjects();
         if (wasActive) {
-          if (state.projects[0]) await openProject(state.projects[0].id);
-          else showNoProjects();
+          if (onBoard) {
+            if (state.projects[0]) await openProject(state.projects[0].id);
+            else showNoProjects();
+          } else {
+            state.projectId = state.projects[0] ? state.projects[0].id : null;
+            if (state.projectId) sessionStorage.setItem(PROJECT_KEY, String(state.projectId));
+            else sessionStorage.removeItem(PROJECT_KEY);
+          }
         }
         toast(`Deleted ${project.name}`, 'success');
       } catch (err) {
@@ -1298,10 +1346,13 @@
       if (event.target === backdrop) close();
     });
     activeModal = modal;
-    const first = dialog.querySelector(
-      '.modal-body input:not([type=hidden]):not([disabled]), .modal-body select:not([disabled]), .modal-body textarea'
-    );
-    if (first) first.focus();
+    queueMicrotask(() => {
+      if (activeModal !== modal || dialog.contains(document.activeElement)) return;
+      const first = dialog.querySelector(
+        '.modal-body input:not([type=hidden]):not([disabled]), .modal-body select:not([disabled]), .modal-body textarea, .modal-foot button:not([disabled])'
+      );
+      if (first) first.focus();
+    });
     return modal;
   }
 
@@ -1330,10 +1381,11 @@
     return label;
   }
 
-  function selectInput(name, options, value) {
+  function selectInput(name, options, value, allowCustom = false) {
     const select = el('select', { name });
-    for (const option of options) select.append(new Option(option, option));
-    select.value = options.includes(value) ? value : options[0];
+    const list = allowCustom && value && !options.includes(value) ? [value, ...options] : options;
+    for (const option of list) select.append(new Option(option, option));
+    select.value = list.includes(value) ? value : list[0];
     return select;
   }
 

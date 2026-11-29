@@ -1,7 +1,7 @@
 """Manual end-to-end check: start the server, use REST + MCP clients."""
 
 import asyncio
-import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -104,6 +104,7 @@ def main():
         output = proc.stdout.read() if proc.stdout else ""
         print("--- server log tail ---")
         print("\n".join(output.splitlines()[-15:]))
+        shutil.rmtree(work, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@ def list_issues(
     status: Optional[str] = Query(default=None, max_length=40),
     severity: Optional[str] = Query(default=None, max_length=40),
     q: Optional[str] = Query(default=None, max_length=200),
-    limit: Optional[int] = Query(default=None, ge=1, le=1000),
+    limit: Optional[int] = Query(default=None, ge=1, le=2000),
     user: dict = Depends(get_current_user),
 ):
     return services.list_issues(

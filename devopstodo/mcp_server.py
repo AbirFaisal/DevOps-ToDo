@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextvars
 from typing import Any, Dict, List, Mapping, Optional
 
+import anyio
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from starlette.datastructures import Headers
@@ -11,6 +13,10 @@ from starlette.responses import JSONResponse
 
 from . import services
 from .errors import AppError
+
+_mcp_current_user: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar(
+    "devopstodo_mcp_current_user", default=None
+)
 
 
 def build_mcp(settings) -> MCPServer:
@@ -27,6 +33,9 @@ def build_mcp(settings) -> MCPServer:
     )
 
     def authenticate(ctx: Context) -> Dict[str, Any]:
+        cached = _mcp_current_user.get()
+        if cached is not None:
+            return cached
         token = _header_value(ctx.headers, "authorization")
         if token:
             scheme, _, value = token.partition(" ")
@@ -162,9 +171,8 @@ def build_mcp(settings) -> MCPServer:
         """Delete an issue by ID. Returns the deleted issue reference."""
         authenticate(ctx)
         try:
-            issue = services.get_issue(settings, issue_id)
-            services.delete_issue(settings, issue_id)
-            return {"deleted": True, "ref": issue["ref"]}
+            deleted = services.delete_issue(settings, issue_id)
+            return {"deleted": True, "ref": deleted["ref"]}
         except Exception as exc:
             raise fail(exc) from exc
 
@@ -172,33 +180,13 @@ def build_mcp(settings) -> MCPServer:
     def bulk_create_issues(
         ctx: Context, project: str, issues: List[Dict[str, Any]]
     ) -> List[Dict[str, Any]]:
-        """Create several issues at once (max 100). Each item accepts the same
-        fields as create_issue: finding, severity, status, repro, details."""
+        """Create several issues at once (max 100) atomically. Each item accepts
+        the same fields as create_issue: finding, severity, status, repro, details."""
         user = authenticate(ctx)
-        if not isinstance(issues, list) or not issues:
-            raise ToolError("issues must be a non-empty list")
-        if len(issues) > 100:
-            raise ToolError("At most 100 issues can be created at once")
-        created = []
-        for index, item in enumerate(issues):
-            if not isinstance(item, dict):
-                raise ToolError(f"issues[{index}] must be an object")
-            try:
-                created.append(
-                    services.create_issue(
-                        settings,
-                        user["id"],
-                        project,
-                        finding=item.get("finding", ""),
-                        severity=item.get("severity"),
-                        status=item.get("status"),
-                        repro=item.get("repro", ""),
-                        details=item.get("details", ""),
-                    )
-                )
-            except Exception as exc:
-                raise fail(exc) from exc
-        return created
+        try:
+            return services.bulk_create_issues(settings, user["id"], project, issues)
+        except Exception as exc:
+            raise fail(exc) from exc
 
     return server
 
@@ -247,7 +235,10 @@ class MCPTokenMiddleware:
         if not token:
             token = headers.get("x-api-key")
 
-        if services.resolve_request_token(self.settings, token) is None:
+        user = await anyio.to_thread.run_sync(
+            services.resolve_request_token, self.settings, token
+        )
+        if user is None:
             response = JSONResponse(
                 {"detail": "Unauthorized: a valid MCP or API token is required"},
                 status_code=401,
@@ -256,4 +247,8 @@ class MCPTokenMiddleware:
             await response(scope, receive, send)
             return
 
-        await self.app(scope, receive, send)
+        ctx_token = _mcp_current_user.set(user)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _mcp_current_user.reset(ctx_token)

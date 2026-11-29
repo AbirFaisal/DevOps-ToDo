@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import concurrent.futures
+import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -7,7 +10,7 @@ from fastapi.testclient import TestClient
 from mcp.server.mcpserver.exceptions import ToolError
 
 from devopstodo import services
-from devopstodo.config import Settings, ensure_config, load_settings
+from devopstodo.config import ConfigError, Settings, ensure_config, load_settings
 from devopstodo.main import create_app
 from devopstodo.mcp_server import build_mcp
 
@@ -509,7 +512,16 @@ def test_ensure_config_bootstraps_secrets(tmp_path):
     )
     ensure_config(config_path)
     text = config_path.read_text()
-    assert "<generate>" not in text
+    non_comment_lines = [
+        line for line in text.splitlines() if not line.lstrip().startswith("#")
+    ]
+    assert all("<generate>" not in line for line in non_comment_lines)
+    # Comments describing the placeholder stay intact.
+    assert "# <generate> placeholder" in text
+
+    # Calling ensure_config again is a no-op and does not rotate secrets.
+    ensure_config(config_path)
+    assert config_path.read_text() == text
 
     settings = load_settings(config_path)
     assert len(settings.jwt_secret) >= 32
@@ -517,6 +529,382 @@ def test_ensure_config_bootstraps_secrets(tmp_path):
     assert settings.admin_password
     assert str(config_path.parent / "devopstodo.db") == settings.db_path
     assert config_path.stat().st_mode & 0o077 == 0
+
+
+def test_config_validation_rejects_malformed_values(tmp_path):
+    def base_data():
+        return {
+            "app": {"name": "Test ToDo", "host": "127.0.0.1", "port": 8000},
+            "database": {"path": str(tmp_path / "test.db")},
+            "auth": {
+                "jwt_secret": "test-secret-that-is-long-enough-for-hs256",
+                "jwt_algorithm": "HS256",
+                "token_expire_minutes": 60,
+                "min_password_length": 8,
+                "admin": {
+                    "username": "admin",
+                    "password": ADMIN_PASSWORD,
+                    "display_name": "Administrator",
+                },
+            },
+            "issues": {"severities": ["High"], "statuses": ["Open"]},
+            "mcp": {"enabled": False, "path": "/mcp", "api_token": "", "agent_username": "agent"},
+            "ui": {"page_size": 200},
+        }
+
+    # Empty YAML sections (None) fall back to defaults cleanly.
+    data = base_data()
+    data["app"] = None
+    data["ui"] = None
+    parsed = Settings(data, tmp_path)
+    assert parsed.port == 8000
+    assert parsed.page_size == 200
+
+    # Non-mapping section raises ConfigError instead of AttributeError.
+    data = base_data()
+    data["app"] = "invalid"
+    with pytest.raises(ConfigError):
+        Settings(data, tmp_path)
+
+    # Disallowed JWT algorithm & short secret.
+    data = base_data()
+    data["auth"]["jwt_algorithm"] = "none"
+    with pytest.raises(ConfigError):
+        Settings(data, tmp_path)
+
+    data = base_data()
+    data["auth"]["jwt_secret"] = "too-short"
+    with pytest.raises(ConfigError):
+        Settings(data, tmp_path)
+
+    # Out-of-range or boolean port.
+    for bad_port in (0, 70000, True):
+        data = base_data()
+        data["app"]["port"] = bad_port
+        with pytest.raises(ConfigError):
+            Settings(data, tmp_path)
+
+    # Reserved MCP path.
+    for bad_path in ("/", "/api", "/static/mcp"):
+        data = base_data()
+        data["mcp"]["path"] = bad_path
+        with pytest.raises(ConfigError):
+            Settings(data, tmp_path)
+
+    # MCP agent username colliding with admin username.
+    data = base_data()
+    data["mcp"] = {
+        "enabled": True,
+        "path": "/mcp",
+        "api_token": "dtd_shared-agent-token",
+        "agent_username": "ADMIN",
+    }
+    with pytest.raises(ConfigError):
+        Settings(data, tmp_path)
+
+
+def test_password_change_invalidates_jwt(tmp_path):
+    first = make_settings(tmp_path, admin_password="first-password")
+    with TestClient(create_app(first)) as client:
+        admin_headers = auth_headers(client, "admin", "first-password")
+        bob = create_user(client, admin_headers, username="bob", password="bob-password")
+        bob_headers = auth_headers(client, "bob", "bob-password")
+        assert client.get("/api/auth/me", headers=bob_headers).status_code == 200
+
+        # Resetting bob's password immediately invalidates his existing JWT.
+        res = client.patch(
+            f"/api/users/{bob['id']}",
+            headers=admin_headers,
+            json={"password": "bob-new-password"},
+        )
+        assert res.status_code == 200
+        assert client.get("/api/auth/me", headers=bob_headers).status_code == 401
+        new_bob_headers = auth_headers(client, "bob", "bob-new-password")
+        assert client.get("/api/auth/me", headers=new_bob_headers).status_code == 200
+
+    # Restarting with the SAME admin password preserves admin's JWT.
+    same = make_settings(tmp_path, admin_password="first-password")
+    with TestClient(create_app(same)) as client:
+        assert client.get("/api/auth/me", headers=admin_headers).status_code == 200
+
+    # Restarting with a NEW admin password invalidates the old admin JWT.
+    rotated = make_settings(tmp_path, admin_password="second-password")
+    with TestClient(create_app(rotated)) as client:
+        assert client.get("/api/auth/me", headers=admin_headers).status_code == 401
+        new_admin_headers = auth_headers(client, "admin", "second-password")
+        assert client.get("/api/auth/me", headers=new_admin_headers).status_code == 200
+
+
+def test_mcp_disabled_rejects_shared_token(tmp_path):
+    enabled = make_settings(tmp_path, mcp=True)
+    with TestClient(create_app(enabled)) as client:
+        shared_headers = {"Authorization": f"Bearer {enabled.mcp_api_token}"}
+        assert client.get("/api/auth/me", headers=shared_headers).status_code == 200
+
+    # Disable MCP while leaving the shared api_token present in config.
+    disabled_data = dict(enabled.data)
+    disabled_data["mcp"] = dict(enabled.data["mcp"], enabled=False)
+    disabled = Settings(disabled_data, tmp_path)
+    with TestClient(create_app(disabled)) as client:
+        assert client.get("/api/auth/me", headers=shared_headers).status_code == 401
+
+
+def test_page_size_up_to_2000_allowed(tmp_path):
+    settings = make_settings(tmp_path)
+    data = dict(settings.data)
+    data["ui"] = {"page_size": 1500}
+    custom = Settings(data, tmp_path)
+    with TestClient(create_app(custom)) as client:
+        admin = auth_headers(client)
+        meta = client.get("/api/meta", headers=admin).json()
+        assert meta["page_size"] == 1500
+        assert meta["min_password_length"] == 8
+
+        project = client.post("/api/projects", headers=admin, json={"name": "Ops", "key": "OPS"}).json()
+        assert client.get(f"/api/projects/{project['id']}/issues?limit=1500", headers=admin).status_code == 200
+        assert client.get(f"/api/projects/{project['id']}/issues?limit=2000", headers=admin).status_code == 200
+        assert client.get(f"/api/projects/{project['id']}/issues?limit=2001", headers=admin).status_code == 422
+
+
+def test_issue_seq_never_reused_and_concurrent_creates(tmp_path):
+    settings = make_settings(tmp_path)
+    with TestClient(create_app(settings)) as client:
+        admin = auth_headers(client)
+        project = client.post("/api/projects", headers=admin, json={"name": "Infra", "key": "INFRA"}).json()
+        first = client.post(f"/api/projects/{project['id']}/issues", headers=admin, json={"finding": "One"}).json()
+        second = client.post(f"/api/projects/{project['id']}/issues", headers=admin, json={"finding": "Two"}).json()
+        assert first["ref"] == "INFRA-1"
+        assert second["ref"] == "INFRA-2"
+
+        # Delete the latest issue and confirm its sequence number is not reused.
+        assert client.delete("/api/issues/INFRA-2", headers=admin).status_code == 204
+        third = client.post(f"/api/projects/{project['id']}/issues", headers=admin, json={"finding": "Three"}).json()
+        assert third["ref"] == "INFRA-3"
+
+    # Concurrent creates should all succeed with unique sequential refs.
+    def worker(idx: int):
+        return services.create_issue(settings, None, "INFRA", finding=f"Concurrent {idx}")["seq"]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        seqs = list(pool.map(worker, range(20)))
+    assert sorted(seqs) == list(range(4, 24))
+
+
+def test_bulk_create_issues_is_atomic(tmp_path):
+    settings = make_settings(tmp_path, mcp=True)
+    with TestClient(create_app(settings)) as client:
+        admin = auth_headers(client)
+        client.post("/api/projects", headers=admin, json={"name": "Ops", "key": "OPS"})
+
+    server = build_mcp(settings)
+    tools = server._tool_manager._tools
+    ctx = FakeContext({"authorization": f"Bearer {settings.mcp_api_token}"})
+
+    with pytest.raises(ToolError):
+        tools["bulk_create_issues"].fn(
+            ctx,
+            "OPS",
+            [
+                {"finding": "First valid"},
+                {"finding": "Second valid"},
+                {"finding": "Third invalid", "severity": "NotARealSeverity"},
+            ],
+        )
+
+    assert services.list_issues(settings, "OPS") == []
+    # Confirm sequence counter was not advanced by the rolled-back batch.
+    created = services.create_issue(settings, None, "OPS", finding="After rollback")
+    assert created["ref"] == "OPS-1"
+
+
+def test_migrates_pre_v1_database(tmp_path):
+    db_file = tmp_path / "test.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.executescript(
+        """
+        CREATE TABLE users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            password_hash TEXT NOT NULL,
+            display_name TEXT NOT NULL DEFAULT '',
+            role TEXT NOT NULL DEFAULT 'user',
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE projects (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            key TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            position INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE issues (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            seq INTEGER NOT NULL,
+            finding TEXT NOT NULL,
+            repro TEXT NOT NULL DEFAULT '',
+            details TEXT NOT NULL DEFAULT '',
+            severity TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_by INTEGER,
+            updated_by INTEGER,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (project_id, seq)
+        );
+        INSERT INTO projects (key, name, description, position, created_at)
+        VALUES ('OPS', 'Ops', '', 1, '2026-01-01T00:00:00Z');
+        INSERT INTO issues (project_id, seq, finding, severity, status, created_at, updated_at)
+        VALUES (1, 5, 'Legacy issue', 'High', 'Open', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    settings = make_settings(tmp_path)
+    with TestClient(create_app(settings)) as client:
+        admin = auth_headers(client)
+        created = client.post(
+            "/api/projects/1/issues", headers=admin, json={"finding": "Post-migration"}
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["ref"] == "OPS-6"
+
+    conn = sqlite3.connect(str(db_file))
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    conn.close()
+
+
+def test_login_rate_limiting_and_isolation(tmp_path):
+    settings = make_settings(tmp_path)
+    with TestClient(create_app(settings)) as client:
+        for _ in range(10):
+            res = client.post("/api/auth/login", json={"username": "admin", "password": "wrong"})
+            assert res.status_code == 401
+        blocked = client.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PASSWORD})
+        assert blocked.status_code == 429
+
+    # A new app instance has isolated rate-limit state.
+    with TestClient(create_app(settings)) as fresh_client:
+        assert fresh_client.post(
+            "/api/auth/login", json={"username": "admin", "password": ADMIN_PASSWORD}
+        ).status_code == 200
+
+    # Proxy header support separates buckets per client IP when enabled.
+    proxy_data = dict(settings.data)
+    proxy_data["auth"] = dict(settings.data["auth"], trust_proxy_headers=True)
+    proxy_settings = Settings(proxy_data, tmp_path)
+    with TestClient(create_app(proxy_settings)) as client:
+        for _ in range(10):
+            client.post(
+                "/api/auth/login",
+                headers={"X-Forwarded-For": "10.0.0.1"},
+                json={"username": "admin", "password": "wrong"},
+            )
+        assert client.post(
+            "/api/auth/login",
+            headers={"X-Forwarded-For": "10.0.0.1"},
+            json={"username": "admin", "password": ADMIN_PASSWORD},
+        ).status_code == 429
+        assert client.post(
+            "/api/auth/login",
+            headers={"X-Forwarded-For": "10.0.0.2"},
+            json={"username": "admin", "password": ADMIN_PASSWORD},
+        ).status_code == 200
+
+
+def test_misc_api_edge_cases(client):
+    admin = auth_headers(client)
+    token = client.post("/api/tokens", headers=admin, json={"name": "apikey"}).json()["token"]
+    # X-API-Key header works for REST auth.
+    assert client.get("/api/auth/me", headers={"X-API-Key": token}).status_code == 200
+
+    # Clearing display_name falls back to username.
+    bob = create_user(client, admin, username="bob", password="bob-password")
+    cleared = client.patch(
+        f"/api/users/{bob['id']}", headers=admin, json={"display_name": ""}
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["display_name"] == "bob"
+
+    # Searching issues by ref matches INFRA-1.
+    project = client.post("/api/projects", headers=admin, json={"name": "Infra", "key": "INFRA"}).json()
+    client.post(f"/api/projects/{project['id']}/issues", headers=admin, json={"finding": "Alpha"})
+    client.post(f"/api/projects/{project['id']}/issues", headers=admin, json={"finding": "Beta"})
+    found = client.get(f"/api/projects/{project['id']}/issues?q=INFRA-2", headers=admin).json()
+    assert [item["ref"] for item in found] == ["INFRA-2"]
+
+
+def test_mcp_http_initialize_and_tool_call(tmp_path):
+    settings = make_settings(tmp_path, mcp=True)
+    app = create_app(settings)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        admin = auth_headers(client)
+        client.post("/api/projects", headers=admin, json={"name": "Ops", "key": "OPS"})
+
+        mcp_headers = {
+            "Authorization": f"Bearer {settings.mcp_api_token}",
+            "Accept": "application/json, text/event-stream",
+        }
+        init = client.post(
+            "/mcp",
+            headers=mcp_headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "pytest", "version": "1.0"},
+                },
+            },
+        )
+        assert init.status_code == 200, init.text
+        session_id = init.headers.get("mcp-session-id")
+        if session_id:
+            mcp_headers["mcp-session-id"] = session_id
+
+        notif = client.post(
+            "/mcp",
+            headers=mcp_headers,
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        )
+        assert notif.status_code in (200, 202, 204), notif.text
+
+        call = client.post(
+            "/mcp",
+            headers=mcp_headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_issue",
+                    "arguments": {"project": "OPS", "finding": "Created over HTTP MCP"},
+                },
+            },
+        )
+        assert call.status_code == 200, call.text
+        # Response may be JSON or SSE depending on transport negotiation.
+        if "text/event-stream" in call.headers.get("content-type", ""):
+            data_lines = [
+                line[len("data:"):].strip()
+                for line in call.text.splitlines()
+                if line.startswith("data:")
+            ]
+            payload = json.loads(data_lines[-1])
+        else:
+            payload = call.json()
+        assert "OPS-1" in json.dumps(payload)
+
+        listed = client.get("/api/projects/1/issues", headers=admin).json()
+        assert len(listed) == 1
+        assert listed[0]["ref"] == "OPS-1"
+        assert listed[0]["created_by_name"] == "agent"
 
 
 def test_static_ui_and_security_headers(client):

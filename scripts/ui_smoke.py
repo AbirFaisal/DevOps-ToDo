@@ -1,5 +1,7 @@
 """Manual browser smoke test for the web UI (Playwright + Chromium)."""
 
+import argparse
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,7 +17,6 @@ from devopstodo.config import ensure_config, load_settings  # noqa: E402
 
 PORT = 8901
 BASE = f"http://127.0.0.1:{PORT}"
-SHOTS = Path(tempfile.mkdtemp(prefix="dtd-ui-"))
 
 
 def wait_for_server():
@@ -30,7 +31,16 @@ def wait_for_server():
 
 
 def main():
-    config_path = SHOTS / "config.yaml"
+    parser = argparse.ArgumentParser(description="Run Playwright UI smoke check.")
+    parser.add_argument(
+        "--keep-shots",
+        action="store_true",
+        help="Keep the temporary directory containing screenshots after exit.",
+    )
+    args = parser.parse_args()
+
+    shots = Path(tempfile.mkdtemp(prefix="dtd-ui-"))
+    config_path = shots / "config.yaml"
     config_path.write_text((ROOT / "config.example.yaml").read_text())
     ensure_config(config_path)
     settings = load_settings(config_path)
@@ -43,6 +53,7 @@ def main():
         text=True,
     )
     errors = []
+    failed = False
     try:
         wait_for_server()
         from playwright.sync_api import sync_playwright
@@ -66,7 +77,8 @@ def main():
                 print("topbar hidden attr:", page.locator("#topbar-wrap").get_attribute("hidden"))
                 print("toast:", page.locator("#toast").inner_text())
                 print("errors:", errors)
-                page.screenshot(path=str(SHOTS / "login-failure.png"), full_page=True)
+                page.screenshot(path=str(shots / "login-failure.png"), full_page=True)
+                failed = True
                 raise
             page.wait_for_selector("text=No projects yet")
 
@@ -129,7 +141,7 @@ def main():
             assert page.locator("#issues-body tr").count() == 1
             page.select_option("#status-filter", "")
 
-            page.screenshot(path=str(SHOTS / "board-desktop.png"), full_page=True)
+            page.screenshot(path=str(shots / "board-desktop.png"), full_page=True)
 
             # Projects admin view and second project.
             page.click("#user-menu-btn")
@@ -195,24 +207,31 @@ def main():
 
             # Mobile layout screenshot.
             page.set_viewport_size({"width": 390, "height": 844})
-            page.screenshot(path=str(SHOTS / "board-mobile.png"), full_page=True)
+            page.screenshot(path=str(shots / "board-mobile.png"), full_page=True)
 
             browser.close()
+    except Exception:
+        failed = True
+        raise
     finally:
         proc.terminate()
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+        if not args.keep_shots and not failed and not errors:
+            shutil.rmtree(shots, ignore_errors=True)
 
     if errors:
         print("BROWSER ERRORS:")
         for error in errors:
             print(" -", error)
+        print("Screenshots:", shots)
         raise SystemExit(1)
 
     print("UI smoke test passed")
-    print("Screenshots:", SHOTS)
+    if args.keep_shots:
+        print("Screenshots:", shots)
 
 
 if __name__ == "__main__":
