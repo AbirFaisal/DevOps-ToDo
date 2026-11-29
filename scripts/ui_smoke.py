@@ -1,0 +1,219 @@
+"""Manual browser smoke test for the web UI (Playwright + Chromium)."""
+
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import httpx
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from devopstodo.config import ensure_config, load_settings  # noqa: E402
+
+PORT = 8901
+BASE = f"http://127.0.0.1:{PORT}"
+SHOTS = Path(tempfile.mkdtemp(prefix="dtd-ui-"))
+
+
+def wait_for_server():
+    for _ in range(150):
+        try:
+            if httpx.get(f"{BASE}/", timeout=0.5).status_code == 200:
+                return
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.1)
+    raise RuntimeError("server did not start")
+
+
+def main():
+    config_path = SHOTS / "config.yaml"
+    config_path.write_text((ROOT / "config.example.yaml").read_text())
+    ensure_config(config_path)
+    settings = load_settings(config_path)
+
+    proc = subprocess.Popen(
+        [sys.executable, "run.py", "--config", str(config_path), "--port", str(PORT), "--host", "127.0.0.1"],
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    errors = []
+    try:
+        wait_for_server()
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            page = browser.new_page(viewport={"width": 1280, "height": 900})
+            page.on("console", lambda msg: errors.append(f"console {msg.type}: {msg.text}") if msg.type == "error" else None)
+            page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
+
+            page.goto(BASE)
+            page.wait_for_selector("#login-view:not([hidden])")
+            page.fill("#login-username", settings.admin_username)
+            page.fill("#login-password", settings.admin_password)
+            page.click("#login-submit")
+            try:
+                page.wait_for_selector("#topbar-wrap:not([hidden])", timeout=15000)
+            except Exception:
+                print("LOGIN FAILED")
+                print("login error:", page.locator("#login-error").inner_text())
+                print("topbar hidden attr:", page.locator("#topbar-wrap").get_attribute("hidden"))
+                print("toast:", page.locator("#toast").inner_text())
+                print("errors:", errors)
+                page.screenshot(path=str(SHOTS / "login-failure.png"), full_page=True)
+                raise
+            page.wait_for_selector("text=No projects yet")
+
+            # First project from the empty board.
+            page.click("#issues-empty button:has-text('Create project')")
+            page.wait_for_selector(".modal")
+            page.fill(".modal input[name=name]", "Infrastructure")
+            page.fill(".modal input[name=key]", "INFRA")
+            page.fill(".modal textarea[name=description]", "Production servers and networking")
+            page.click(".modal-foot button:has-text('Create project')")
+            page.wait_for_selector("#board-title:has-text('Infrastructure')")
+            assert page.inner_text("#board-subtitle").endswith("INFRA")
+
+            # Create an issue.
+            page.click("#new-issue-btn")
+            page.wait_for_selector(".modal")
+            page.fill(".modal input[name=finding]", "Disk almost full on db-1")
+            page.fill(".modal input[name=repro]", "df -h on db-1")
+            page.fill(".modal textarea[name=details]", "root is at 94% and growing")
+            page.select_option(".modal select[name=severity]", "High")
+            page.click(".modal-foot button:has-text('Create issue')")
+            page.wait_for_selector("text=INFRA-1")
+            row = page.locator("#issues-body tr").first
+            assert "Disk almost full on db-1" in row.inner_text()
+
+            # Inline severity chip change.
+            row.locator(".ldoc-chip").first.click()
+            page.wait_for_selector(".chip-pop")
+            page.click(".chip-pop .chip-option:has-text('Critical')")
+            page.wait_for_selector("#issues-body tr:first-child .ldoc-chip:has-text('Critical')")
+
+            # Edit through the modal.
+            page.click("#issues-body tr:first-child .issue-link")
+            page.wait_for_selector(".modal")
+            page.fill(".modal input[name=finding]", "Disk almost full on db-1 (94%)")
+            page.click(".modal-foot button:has-text('Save changes')")
+            page.wait_for_selector("text=Disk almost full on db-1 (94%)")
+
+            # Search and filter.
+            page.fill("#search-input", "db-1")
+            assert page.locator("#issues-body tr").count() == 1
+            page.fill("#search-input", "no-such-issue")
+            page.wait_for_selector("text=No issues match the current filters.")
+            page.fill("#search-input", "")
+
+            # Second issue and status chip.
+            page.click("#new-issue-btn")
+            page.wait_for_selector(".modal")
+            page.fill(".modal input[name=finding]", "TLS certificate expires in 7 days")
+            page.fill(".modal input[name=repro]", "openssl s_client -connect api:443")
+            page.select_option(".modal select[name=severity]", "High")
+            page.select_option(".modal select[name=status]", "Open")
+            page.click(".modal-foot button:has-text('Create issue')")
+            page.wait_for_selector("text=INFRA-2")
+            page.locator("#issues-body tr").nth(1).locator(".ldoc-chip").nth(1).click()
+            page.wait_for_selector(".chip-pop")
+            page.click(".chip-pop .chip-option:has-text('Fixed')")
+            page.wait_for_selector("#issues-body tr:nth-child(2) .ldoc-chip:has-text('Fixed')")
+            page.select_option("#status-filter", "Fixed")
+            assert page.locator("#issues-body tr").count() == 1
+            page.select_option("#status-filter", "")
+
+            page.screenshot(path=str(SHOTS / "board-desktop.png"), full_page=True)
+
+            # Projects admin view and second project.
+            page.click("#user-menu-btn")
+            page.click("#user-menu button[data-action='projects']")
+            page.wait_for_selector("#projects-view:not([hidden])")
+            page.click("#new-project-btn")
+            page.wait_for_selector(".modal")
+            page.fill(".modal input[name=name]", "Web App")
+            page.fill(".modal input[name=key]", "WEB")
+            page.click(".modal-foot button:has-text('Create project')")
+            page.wait_for_selector("#projects-body:has-text('Web App')")
+            assert page.locator("#tabs .tab").count() == 2
+
+            # Users admin view.
+            page.click("#user-menu-btn")
+            page.click("#user-menu button[data-action='users']")
+            page.wait_for_selector("#users-view:not([hidden])")
+            page.click("#new-user-btn")
+            page.wait_for_selector(".modal")
+            page.fill(".modal input[name=username]", "bob")
+            page.fill(".modal input[name=display_name]", "Bob Operator")
+            page.fill(".modal input[name=password]", "bob-password")
+            page.click(".modal-foot button:has-text('Create user')")
+            page.wait_for_selector("#users-body:has-text('bob')")
+            assert page.locator("#users-body tr").count() == 3  # admin, agent, bob
+
+            # API tokens.
+            page.click("#user-menu-btn")
+            page.click("#user-menu button[data-action='tokens']")
+            page.wait_for_selector("#tokens-view:not([hidden])")
+            page.click("#new-token-btn")
+            page.wait_for_selector(".modal")
+            page.fill(".modal input", "ci-agent")
+            page.click(".modal-foot button:has-text('Create token')")
+            page.wait_for_selector(".token-reveal")
+            revealed = page.inner_text(".token-reveal")
+            assert revealed.startswith("dtd_"), revealed
+            page.click(".modal-foot button:has-text('Done')")
+            page.wait_for_selector("#tokens-body:has-text('ci-agent')")
+            page.locator("#tokens-body button:has-text('Revoke')").click()
+            page.click(".modal-foot button:has-text('Revoke token')")
+            page.wait_for_selector("#tokens-empty:not([hidden])")
+
+            # Log out and sign in as the regular user.
+            page.click("#user-menu-btn")
+            page.click("#user-menu button[data-action='logout']")
+            page.wait_for_selector("#login-view:not([hidden])")
+            page.fill("#login-username", "bob")
+            page.fill("#login-password", "bob-password")
+            page.click("#login-submit")
+            page.wait_for_selector("#topbar-wrap:not([hidden])")
+            assert page.locator("#menu-users").is_hidden()
+            assert page.locator("#menu-projects").is_hidden()
+            page.wait_for_selector("#board-title:has-text('Infrastructure')")
+            assert "2 issues" in page.inner_text("#board-subtitle")
+
+            # Bob can add an issue.
+            page.click("#new-issue-btn")
+            page.wait_for_selector(".modal")
+            page.fill(".modal input[name=finding]", "Bob found the cache stampede")
+            page.click(".modal-foot button:has-text('Create issue')")
+            page.wait_for_selector("text=INFRA-3")
+
+            # Mobile layout screenshot.
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.screenshot(path=str(SHOTS / "board-mobile.png"), full_page=True)
+
+            browser.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+    if errors:
+        print("BROWSER ERRORS:")
+        for error in errors:
+            print(" -", error)
+        raise SystemExit(1)
+
+    print("UI smoke test passed")
+    print("Screenshots:", SHOTS)
+
+
+if __name__ == "__main__":
+    main()

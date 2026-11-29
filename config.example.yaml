@@ -1,0 +1,51 @@
+# DevOps ToDo configuration.
+#
+# On first run `run.py` copies this file to config.yaml and replaces every
+# <generate> placeholder with a random value. Edit config.yaml to taste and
+# restart the server for changes to take effect (the configured admin account
+# is re-applied on every start).
+
+app:
+  name: DevOps ToDo
+  host: 0.0.0.0
+  port: 8000
+
+database:
+  # Relative paths are resolved against the directory containing this file.
+  path: ./devopstodo.db
+
+auth:
+  jwt_secret: <generate>
+  jwt_algorithm: HS256
+  token_expire_minutes: 720
+  min_password_length: 8
+  # The configured admin is guaranteed to exist, stay an active admin, and is
+  # re-synced from this file at every start (including the password).
+  admin:
+    username: admin
+    password: <generate>
+    display_name: Administrator
+
+issues:
+  severities:
+    - Critical
+    - High
+    - Security
+    - Medium
+    - Low
+  statuses:
+    - Open
+    - In progress
+    - Fixed
+    - "Won't fix"
+
+mcp:
+  enabled: true
+  # Mounted on the same server; clients connect to http://HOST:PORT/mcp
+  path: /mcp
+  # Shared bearer token for agents. Mapped to `agent_username` for attribution.
+  api_token: <generate>
+  agent_username: agent
+
+ui:
+  page_size: 200

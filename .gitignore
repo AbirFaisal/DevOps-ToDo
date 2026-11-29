@@ -1,0 +1,12 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Live configuration and data
+config.yaml
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
