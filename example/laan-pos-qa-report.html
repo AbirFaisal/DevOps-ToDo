@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LAAN POS QA Report</title>
+<meta name="description" content="QA findings for LAAN POS, tested 2026-10-22 on the debug build against the dev database.">
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #fbfaf7; --surface: #ffffff; --text: #1d1d1b; --muted: #6b6a66;
+  --border: #e3e1da; --stripe: #f6f5f0; --code-bg: #f0eee8; --accent: #b4532a;
+
+  /* Claude Docs (cds) tokens used by the dropdown chip and its menu. */
+  --cds-text-primary: #141413; --cds-text-secondary: #52514e; --cds-text-muted: #898781;
+  --cds-surface-popover: #fffffffa; --cds-surface-1: #faf9f5b3;
+  --cds-border: #0b0b0b1a; --cds-fill-ghost-hover: #73726c14; --cds-icon: #73726c;
+  --cds-shadow-popover: 0 2px 8px #00000014; --cds-fill-accent: #2a78d6;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1a1a18; --surface: #222220; --text: #ecebe6; --muted: #a09e97;
+    --border: #3a3935; --stripe: #272725; --code-bg: #2e2d2a; --accent: #e08a5e;
+
+    --cds-text-primary: #f0efec; --cds-text-secondary: #c3c2b7; --cds-text-muted: #898781;
+    --cds-surface-popover: #20201ffa; --cds-surface-1: #151515b3;
+    --cds-border: rgba(255, 255, 255, 0.1); --cds-fill-ghost-hover: rgba(255, 255, 255, 0.075);
+    --cds-icon: #c3c2b7; --cds-shadow-popover: 0 8px 24px #00000052, 0 2px 6px #0003;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #1a1a18; --surface: #222220; --text: #ecebe6; --muted: #a09e97;
+  --border: #3a3935; --stripe: #272725; --code-bg: #2e2d2a; --accent: #e08a5e;
+
+  --cds-text-primary: #f0efec; --cds-text-secondary: #c3c2b7; --cds-text-muted: #898781;
+  --cds-surface-popover: #20201ffa; --cds-surface-1: #151515b3;
+  --cds-border: rgba(255, 255, 255, 0.1); --cds-fill-ghost-hover: rgba(255, 255, 255, 0.075);
+  --cds-icon: #c3c2b7; --cds-shadow-popover: 0 8px 24px #00000052, 0 2px 6px #0003;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+.doc { max-width: 960px; margin: 0 auto; padding: 48px 16px 80px; }
+h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 4px; letter-spacing: -0.01em; }
+h1 + p { color: var(--muted); margin-top: 0; font-size: 0.95rem; }
+h2 {
+  font-size: 1.35rem; margin: 2.6em 0 0.6em; padding-top: 0.9em;
+  border-top: 1px solid var(--border);
+}
+h3 { font-size: 1.05rem; margin: 1.8em 0 0.4em; }
+p, ul { margin: 0.6em 0; }
+li > p { margin: 0.2em 0; }
+ul { padding-left: 1.3em; }
+strong { font-weight: 600; }
+code {
+  font: 0.86em/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: var(--code-bg); padding: 0.1em 0.35em; border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+.table-wrap {
+  overflow-x: auto; margin: 1em 0; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--surface);
+}
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { text-align: left; vertical-align: top; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+th {
+  position: sticky; top: 0; background: var(--surface); font-weight: 600;
+  color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+tbody tr:nth-child(even) td { background: var(--stripe); }
+tbody tr:last-child td { border-bottom: 0; }
+td:first-child { white-space: nowrap; }
+
+/* Dropdown chip, as Claude Docs draws an inline dropdown with a value set. */
+.ldoc-chip {
+  --fg: var(--cds-text-secondary); --bg: #0b0b0b0d; --bg-hover: #0b0b0b1a;
+  display: inline-flex; align-items: center; gap: 0; box-sizing: border-box;
+  max-width: calc(100% - 2px); min-height: 1.4286em; margin: -0.0715em 1px; padding: 0 0.5715em;
+  border: 0; border-radius: 0.3572em; background: var(--bg); color: var(--fg);
+  font-family: inherit; font-size: 0.875em; font-weight: 500; line-height: 1.28571;
+  white-space: nowrap; vertical-align: baseline; overflow-x: clip; overflow-y: visible;
+  cursor: pointer; transition: background-color 0.12s;
+}
+.ldoc-chip:before { content: "\200b"; flex: none; width: 0; }
+.ldoc-chip:hover { background: var(--bg-hover); }
+.ldoc-chip:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--cds-fill-accent); }
+.ldoc-chip .t { overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; min-width: 0; }
+.ldoc-chip[data-chip=dropdown][data-set=true] { --bg: var(--dd-bg); --bg-hover: var(--dd-bg-hover); --fg: var(--dd-fg); }
+.ldoc-chip[data-chip=dropdown] .car {
+  display: inline-flex; flex: none; opacity: 0.55;
+  margin-inline-start: calc(4px - 0.4286em); margin-inline-end: -0.3572em;
+}
+.ldoc-chip[data-chip=dropdown] .car svg { width: 1.1429em; height: 1.1429em; }
+
+.dd-dot { display: inline-block; flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--dd, #7b7974); }
+.dd-c-sky { --dd: #2a78d6; --dd-bg: #cde2fb; --dd-fg: #184f95; --dd-bg-hover: #b7d3f6; }
+.dd-c-mineral { --dd: #138e65; --dd-bg: #bfebdb; --dd-fg: #065f49; --dd-bg-hover: #a0e1c9; }
+.dd-c-olive { --dd: #009300; --dd-bg: #caeac7; --dd-fg: #006300; --dd-bg-hover: #aee0a9; }
+.dd-c-pencil { --dd: #fab219; --dd-bg: #f9dca4; --dd-fg: #734500; --dd-bg-hover: #f9c868; }
+.dd-c-poppy { --dd: #d03b3b; --dd-bg: #fad6d6; --dd-fg: #8e2626; --dd-bg-hover: #f7c1c1; }
+.dd-c-fig { --dd: #c04873; --dd-bg: #f9d4e2; --dd-fg: #862a4c; --dd-bg-hover: #f3c0d3; }
+.dd-c-plum { --dd: #7161e0; --dd-bg: #dfdbfd; --dd-fg: #4a3aa7; --dd-bg-hover: #cfcafb; }
+@media (prefers-color-scheme: dark) {
+  :where(:root:not([data-theme="light"])) .ldoc-chip { --fg: var(--cds-text-primary); --bg: #ffffff1a; --bg-hover: #fff3; }
+  :root:not([data-theme="light"]) .dd-c-sky { --dd-bg: #032042; --dd-fg: #6da7ec; --dd-bg-hover: #062b57; }
+  :root:not([data-theme="light"]) .dd-c-mineral { --dd-bg: #022720; --dd-fg: #3bbd8c; --dd-bg-hover: #02342b; }
+  :root:not([data-theme="light"]) .dd-c-olive { --dd-bg: #11260f; --dd-fg: #55bf50; --dd-bg-hover: #0f350d; }
+  :root:not([data-theme="light"]) .dd-c-pencil { --dd-bg: #311a00; --dd-fg: #db9300; --dd-bg-hover: #412400; }
+  :root:not([data-theme="light"]) .dd-c-poppy { --dd-bg: #3c0e0e; --dd-fg: #ec7e7e; --dd-bg-hover: #511212; }
+  :root:not([data-theme="light"]) .dd-c-fig { --dd-bg: #390f1f; --dd-fg: #e87ba4; --dd-bg-hover: #4c1429; }
+  :root:not([data-theme="light"]) .dd-c-plum { --dd-bg: #1d1649; --dd-fg: #a096eb; --dd-bg-hover: #271e60; }
+}
+:where(:root[data-theme="dark"]) .ldoc-chip { --fg: var(--cds-text-primary); --bg: #ffffff1a; --bg-hover: #fff3; }
+:root[data-theme="dark"] .dd-c-sky { --dd-bg: #032042; --dd-fg: #6da7ec; --dd-bg-hover: #062b57; }
+:root[data-theme="dark"] .dd-c-mineral { --dd-bg: #022720; --dd-fg: #3bbd8c; --dd-bg-hover: #02342b; }
+:root[data-theme="dark"] .dd-c-olive { --dd-bg: #11260f; --dd-fg: #55bf50; --dd-bg-hover: #0f350d; }
+:root[data-theme="dark"] .dd-c-pencil { --dd-bg: #311a00; --dd-fg: #db9300; --dd-bg-hover: #412400; }
+:root[data-theme="dark"] .dd-c-poppy { --dd-bg: #3c0e0e; --dd-fg: #ec7e7e; --dd-bg-hover: #511212; }
+:root[data-theme="dark"] .dd-c-fig { --dd-bg: #390f1f; --dd-fg: #e87ba4; --dd-bg-hover: #4c1429; }
+:root[data-theme="dark"] .dd-c-plum { --dd-bg: #1d1649; --dd-fg: #a096eb; --dd-bg-hover: #271e60; }
+
+/* The option menu, as Claude Docs draws it. */
+@keyframes ddrise { from { opacity: 0; transform: translateY(-2px); } to { opacity: 1; transform: none; } }
+.ldoc-chip-pop.dd {
+  position: fixed; z-index: 10; display: flex; flex-direction: column; overflow: hidden;
+  width: 288px; max-width: calc(100vw - 16px); padding: 0; border-radius: 12px;
+  background: var(--cds-surface-popover); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px);
+  border: 0.5px solid var(--cds-border); box-shadow: var(--cds-shadow-popover);
+  color: var(--cds-text-primary); font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  animation: 90ms ease-out ddrise;
+}
+.ldoc-chip-pop.dd[hidden] { display: none; }
+.ldoc-chip-pop.dd .hd {
+  display: flex; flex: none; align-items: center; gap: 8px; padding: 8px 12px;
+  border-bottom: 0.5px solid var(--cds-border); color: var(--cds-text-muted);
+}
+.ldoc-chip-pop.dd .hd input {
+  flex: 1; min-width: 0; margin: 0; padding: 0; border: none; outline: none; background: none;
+  font: inherit; font-weight: 430; color: var(--cds-text-primary);
+}
+.ldoc-chip-pop.dd .hd input::placeholder { color: var(--cds-text-muted); }
+.ldoc-chip-pop.dd .ls { flex: 1; min-height: 0; max-height: 300px; overflow-y: auto; padding: 8px; }
+.ldoc-chip-pop.dd .row {
+  display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 8px;
+  border-radius: 6px; cursor: pointer;
+}
+.ldoc-chip-pop.dd .row:hover, .ldoc-chip-pop.dd .row.is-sel, .ldoc-chip-pop.dd .row.is-active { background: var(--cds-fill-ghost-hover); }
+.ldoc-chip-pop.dd .ls.has-active .row.is-sel:not(.is-active):not(:hover) { background: none; }
+.ldoc-chip-pop.dd .row .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ldoc-chip-pop.dd .row svg { flex: none; color: var(--cds-icon); }
+.ldoc-chip-pop.dd .emp { padding: 10px 8px 6px; font-size: 13px; color: var(--cds-text-muted); }
+.ldoc-chip-pop.dd .ft { flex: none; padding: 6px; border-top: 0.5px solid var(--cds-border); background: var(--cds-surface-1); }
+.ldoc-chip-pop.dd .ftbtn {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 0 8px;
+  border: none; border-radius: 6px; background: none; cursor: pointer; text-align: left;
+  font: inherit; font-weight: 400; color: var(--cds-text-primary);
+}
+.ldoc-chip-pop.dd .ftbtn:hover { background: var(--cds-fill-ghost-hover); }
+@media (pointer: coarse) {
+  .ldoc-chip-pop.dd .row, .ldoc-chip-pop.dd .ftbtn { min-height: 40px; }
+  .ldoc-chip-pop input { font-size: 16px !important; }
+}
+
+@media (max-width: 600px) {
+  .doc { padding-top: 28px; }
+  h1 { font-size: 1.6rem; }
+  th, td { padding: 6px 8px; }
+}
+@media print {
+  :root { color-scheme: light; }
+  body { background: #fff; color: #000; font-size: 11pt; }
+  .doc { max-width: none; padding: 0; }
+  .table-wrap { overflow: visible; border: 0; }
+  th { position: static; }
+  tr, li { break-inside: avoid; }
+  h2, h3 { break-after: avoid; }
+  .ldoc-chip { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .ldoc-chip .car, .ldoc-chip-pop { display: none !important; }
+}
+</style>
+</head>
+<body>
+<main class="doc">
+<h1 id="laan-pos-qa-report">LAAN POS QA Report</h1>
+<p><time data-atom="date" datetime="2026-10-22">2026-10-22</time></p>
+<p>LAAN POS is not release-ready: the basic cash sale works, but testing found 6 crash bugs, 4 bugs that lose or leak money, 4 security issues and 1 compliance issue. Tested on 2026-10-22 on the debug build in an Android emulator against the dev database; every money finding was checked in MongoDB.</p>
+<h2 id="findings-at-a-glance">Findings at a glance</h2>
+<p>Nine of the 32 findings are critical: six crash the app and three lose sales or refunds without a trace. IDs match the detail sections below.</p>
+<div class="table-wrap"><table><thead><tr><th>Severity</th><th>ID</th><th>Finding</th><th>Repro in a phrase</th><th>Status</th></tr></thead><tbody><tr><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Critical</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F12</td><td>Recall reloads a completed or voided sale; the new sale never reaches the server</td><td>Complete a sale, Recall, add an item, Cash</td><td><button type="button" class="ldoc-chip dd-c-olive" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="2" aria-haspopup="listbox" aria-expanded="false"><span class="t">Fixed</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Critical</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F10</td><td>A recalled suspended cart shows Change Due but is never recorded</td><td>Suspend, Recall, $50</td><td><button type="button" class="ldoc-chip dd-c-olive" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="2" aria-haspopup="listbox" aria-expanded="false"><span class="t">Fixed</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Critical</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F23</td><td>One item can be refunded any number of times</td><td>Scan receipt, refund item, rescan, refund again</td><td><button type="button" class="ldoc-chip dd-c-olive" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="2" aria-haspopup="listbox" aria-expanded="false"><span class="t">Fixed</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Critical</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F1</td><td>Cupon, Rewards, Cash Back and Cash Check crash the app</td><td>Tap Cupon</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Critical</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F19</td><td>Cashier Report Print crashes</td><td>Cashier Report, Print</td><td><button type="button" class="ldoc-chip dd-c-olive" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="2" aria-haspopup="listbox" aria-expanded="false"><span class="t">Fixed</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Critical</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F31</td><td>Close Register crashes, so the register can never be closed</td><td>Session Report, Close Register, Yes</td><td><button type="button" class="ldoc-chip dd-c-mineral" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="1" aria-haspopup="listbox" aria-expanded="false"><span class="t">In progress</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Critical</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F26</td><td>Store Expenses Submit crashes</td><td>Add Expense, Submit</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Critical</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F27</td><td>Cash In and Cash Out crash</td><td>Cash In/Out, Cash In</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Critical</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F28</td><td>Cash Back Fee field crashes on clear or Enter</td><td>Settings, backspace the field to empty</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-mineral" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="1" aria-haspopup="listbox" aria-expanded="false"><span class="t">High</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F14</td><td>Cash tendered is randomly lost</td><td>$20 quick cash; DB tendered = 0</td><td><button type="button" class="ldoc-chip dd-c-olive" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="2" aria-haspopup="listbox" aria-expanded="false"><span class="t">Fixed</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-mineral" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="1" aria-haspopup="listbox" aria-expanded="false"><span class="t">High</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F20</td><td>Reports count voided sales and lines; payouts show 0; refunds missing</td><td>Compare Cashier or Z report with the DB</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-mineral" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="1" aria-haspopup="listbox" aria-expanded="false"><span class="t">High</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F21</td><td>Debit and EBT charged the credit price; EBT not limited to eligible items</td><td>Debit on a $4.55 cart asks $4.75</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-mineral" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="1" aria-haspopup="listbox" aria-expanded="false"><span class="t">High</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F24</td><td>Non-refundable items can be refunded</td><td>Refund the Non Refundable test item</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-mineral" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="1" aria-haspopup="listbox" aria-expanded="false"><span class="t">High</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F15</td><td>Safe Drop is never recorded; the dialog closes as if it worked</td><td>Safe Drop, Confirm</td><td><button type="button" class="ldoc-chip dd-c-olive" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="2" aria-haspopup="listbox" aria-expanded="false"><span class="t">Fixed</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-mineral" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="1" aria-haspopup="listbox" aria-expanded="false"><span class="t">High</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F16</td><td>Vendor Payout Confirm does nothing</td><td>Vendor Payout, Confirm</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-mineral" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="1" aria-haspopup="listbox" aria-expanded="false"><span class="t">High</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F8</td><td>Update Quantity and line Discount read the input as cents</td><td>Tap a line, type 2, Update Quantity</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-mineral" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="1" aria-haspopup="listbox" aria-expanded="false"><span class="t">High</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F11</td><td>Suspend fails on the server; suspended carts live only in memory</td><td>Suspend</td><td><button type="button" class="ldoc-chip dd-c-pencil" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="3" aria-haspopup="listbox" aria-expanded="false"><span class="t">Won&#39;t fix</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-mineral" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="1" aria-haspopup="listbox" aria-expanded="false"><span class="t">High</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F32</td><td>Cashier Report Clock Out sends an empty PIN</td><td>Cashier Report, Clock Out, Yes</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-mineral" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="1" aria-haspopup="listbox" aria-expanded="false"><span class="t">High</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F5</td><td>One employee can be clocked in on two POS devices at once</td><td>Clock in on a second register</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-olive" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="2" aria-haspopup="listbox" aria-expanded="false"><span class="t">Security</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F3</td><td>Every employee PIN is sent to the POS in plaintext and logged</td><td>Open Time Card</td><td><button type="button" class="ldoc-chip dd-c-pencil" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="3" aria-haspopup="listbox" aria-expanded="false"><span class="t">Won&#39;t fix</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-olive" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="2" aria-haspopup="listbox" aria-expanded="false"><span class="t">Security</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F30</td><td>Login tokens are printed to logcat in full</td><td>Log out, log in</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-olive" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="2" aria-haspopup="listbox" aria-expanded="false"><span class="t">Security</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F4</td><td>Time Card PIN field keeps the previous employee&#39;s PIN</td><td>Clock out, reopen the dialog</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-olive" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="2" aria-haspopup="listbox" aria-expanded="false"><span class="t">Security</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F29</td><td>No manager authorization for Menu or Settings</td><td>Any cashier opens Settings</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-pencil" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="3" aria-haspopup="listbox" aria-expanded="false"><span class="t">Medium</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F9</td><td>QTY is ignored for product buttons and scans</td><td>3, QTY, product button</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-pencil" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="3" aria-haspopup="listbox" aria-expanded="false"><span class="t">Medium</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F18</td><td>Register Refund shows &quot;Refund Complete&quot; on failure</td><td>Refund button, Refund</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-pencil" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="3" aria-haspopup="listbox" aria-expanded="false"><span class="t">Medium</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F17</td><td>No Sale gives no feedback and leaves an orphan transaction</td><td>No Sale</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-pencil" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="3" aria-haspopup="listbox" aria-expanded="false"><span class="t">Medium</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F22</td><td>Register Print modal is an empty placeholder</td><td>Print</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-pencil" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="3" aria-haspopup="listbox" aria-expanded="false"><span class="t">Medium</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F25</td><td>Departments can be created with an empty name</td><td>Create New Department, Confirm</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-pencil" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="3" aria-haspopup="listbox" aria-expanded="false"><span class="t">Medium</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F6</td><td>Time Card errors are silent</td><td>Wrong PIN, Clock In</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-poppy" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="4" aria-haspopup="listbox" aria-expanded="false"><span class="t">Low</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F13</td><td>Cart line updates return 404 even when they succeed</td><td>Any line edit</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-poppy" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="4" aria-haspopup="listbox" aria-expanded="false"><span class="t">Low</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F2</td><td>updatedAt is not bumped on status changes</td><td>Complete a sale</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr><tr><td><button type="button" class="ldoc-chip dd-c-poppy" data-chip="dropdown" data-set="true" data-enum="21bfd2c3-394f" data-index="4" aria-haspopup="listbox" aria-expanded="false"><span class="t">Low</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td><td>F7</td><td>Clock-in dialog title overlaps the table behind it</td><td>Open the Time Card dialog</td><td><button type="button" class="ldoc-chip dd-c-sky" data-chip="dropdown" data-set="true" data-enum="62f26480-5669" data-index="0" aria-haspopup="listbox" aria-expanded="false"><span class="t">Open</span><span class="car"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 7L8 9L10 7"/></svg></span></button></td></tr></tbody></table></div>
+<h2 id="money-and-data-integrity">Money and data integrity</h2>
+<p>Two sales ($26.91 and $17.29) and a duplicate $6.86 refund went unrecorded or uncontrolled during testing, and the cashier saw success every time.</p>
+<h3 id="f12-and-f10-sales-after-recall-never-reach-the-server-critical">F12 and F10: sales after Recall never reach the server (critical)</h3>
+<ul><li><p><strong>Repro A (F12):</strong> complete sale R1792707694928QI, close the change modal, tap Recall. The previous customer&#39;s 5 items reappear with a blank Receipt #. Add an item and pay exact cash: the modal shows &quot;Change Due $0.00&quot;.</p></li><li><p><strong>Repro B (F10):</strong> build a cart, Suspend, Recall, tap $50. The modal shows &quot;Change Due $23.09&quot;.</p></li><li><p><strong>Evidence:</strong> item add, tender and checkout all fail (400/500 &quot;transactionId is required&quot;). No transaction exists in the DB; the suspended R1792707259484fc stays INITIALIZED. After B the cart stays on screen with Balance Due Cash -$23.09.</p></li><li><p><strong>Cause:</strong> <code>clearCart()</code> nulls the transaction ID; <code>handleRecallCartEvent()</code> restores only items, and falls back to <code>history</code> (completed and voided carts) when nothing is suspended. <code>initTransaction()</code> runs only when the cart is empty. Checkout errors are never shown.</p></li></ul>
+<h3 id="f23-one-item-can-be-refunded-any-number-of-times-critical">F23: one item can be refunded any number of times (critical)</h3>
+<ul><li><p><strong>Repro:</strong> scan receipt R1792707945173uC, add Old Spice ($6.53), Refund. Rescan the same receipt: the item shows &quot;0 of 1&quot; again. Refund again.</p></li><li><p><strong>Evidence:</strong> <code>cashRefundedAmountCents</code> went 686 → 1372 for one $6.53 item. No <code>refundedItems</code> saved, status still COMPLETE, <code>returnedCount</code> unchanged.</p></li><li><p><strong>Cause:</strong> the app sends <code>PUT /pos/transactions/item?key=refundedItems</code>, which matches no route (the API defines <code>PUT /item/{key}</code>), so it 404s and nothing is written. The cash refund itself succeeds.</p></li></ul>
+<h3 id="f24-non-refundable-items-can-be-refunded-high">F24: non-refundable items can be refunded (high)</h3>
+<p>The Tylenol test item (<code>refundable: false</code>) can be added to a refund for $9.44 with no warning.</p>
+<h3 id="f14-cash-tendered-is-randomly-lost-high">F14: cash tendered is randomly lost (high)</h3>
+<ul><li><p><strong>Evidence:</strong> R1792707694928QI ($20 on $15.20) has <code>cashTenderedAmountCents: 0</code> and change 480. Logcat shows checkout finished first, then the tender PATCH got 400 &quot;Transaction not found&quot;.</p></li><li><p><strong>Cause:</strong> <code>remoteDataSource.tenderCash</code> is fire-and-forget; checkout doesn&#39;t wait for it. The earlier exact-cash sale recorded its tender only because the race went the other way.</p></li></ul>
+<h3 id="f20-cashier-and-z-reports-are-wrong-high">F20: Cashier and Z reports are wrong (high)</h3>
+<ul><li><p>Voided transactions are counted as sales: the gap between report and DB matched the voided totals exactly ($20.06 for the cashier window, $12.08 for today).</p></li><li><p>Voided lines are counted too: R1792710465301gw (Lego $23.50 + voided Pepsi $1.99) reported $25.49 taxable; tax $1.18 was correct.</p></li><li><p>&quot;Total Lotto &amp; Scratch-Off&quot; shows 0 against $160.00 of payouts. Cash refunds ($13.72) appear nowhere. Cash shows gross tendered, not net of change.</p></li><li><p>9 fields show a literal &quot;TODO&quot;; amounts aren&#39;t currency-formatted (&quot;65.6&quot;, &quot;5&quot;). Net Tax Collected matched the DB.</p></li></ul>
+<h2 id="crashes">Crashes</h2>
+<p>Each of these throws an uncaught error and sends the app to the &quot;LAAN POS Error&quot; screen; all 8 crash events reached <code>pos-error-logs</code>. Five are <code>TODO()</code> stubs that throw <code>NotImplementedError</code>. On the register (F1) it slips past <code>POSButtonViewModel.onButtonTapped</code>, which catches only <code>Exception</code>; the other screens have no handler at all.</p>
+<div class="table-wrap"><table><thead><tr><th>ID</th><th>Action</th><th>Error shown</th><th>Code</th></tr></thead><tbody><tr><td>F1</td><td>Register: Cupon, Cash Back (Rewards, Cash Check share the branch)</td><td>An operation is not implemented: Not Implemented</td><td><code>POSButtonRepository.kt:58-67</code></td></tr><tr><td>F19</td><td>Cashier Report tab: Print</td><td>...Not implemented</td><td><code>CashierReportModal.kt:119</code></td></tr><tr><td>F31</td><td>Session Report tab: Close Register, then Yes</td><td>An operation is not implemented:</td><td><code>CashierReportViewModel.kt:149</code> (<code>handleCloseRegister</code>)</td></tr><tr><td>F26</td><td>Menu, Store Expenses: Add Expense, Submit</td><td>...Not yet implemented</td><td><code>StoreExpensesScreen.kt:236</code></td></tr><tr><td>F27</td><td>Menu, Cash In/Out: Cash In (Cash Out same)</td><td>...Not yet implemented</td><td><code>CashInOutScreen.kt:148/152</code></td></tr><tr><td>F28</td><td>Settings: backspace Cash Back Fee to empty, or press Enter in it</td><td>Empty string is not a valid decimal number / Invalid digit for radix</td><td><code>SettingsViewModel.kt:255</code> via <code>AutoSaveTextFieldEffect</code></td></tr></tbody></table></div>
+<p>The four F1 buttons are <code>locked: true</code> in the default layout, so every register has them. Rewards and Cash Check weren&#39;t tapped individually; they hit the same <code>TODO()</code> branch. <code>updateCashBackRate</code> parses with <code>BigDecimal.parseString</code> the same unchecked way.</p>
+<h2 id="register-and-checkout">Register and checkout</h2>
+<p>Three cash-handling actions (Safe Drop, Vendor Payout, No Sale) record nothing, and card checkout overcharges debit and EBT.</p>
+<div class="table-wrap"><table><thead><tr><th>ID</th><th>Severity</th><th>Finding</th><th>Repro and evidence</th><th>Cause</th></tr></thead><tbody><tr><td>F21</td><td>High (compliance)</td><td>Debit and EBT are charged the credit price (+4.321%); EBT isn&#39;t limited to EBT-eligible items</td><td>Cart $4.55: Credit, Debit and EBT all show &quot;Balance Due: 4.75&quot;</td><td><code>CheckoutModalViewModel.queryBalanceDue()</code> always requests <code>PriceType.CREDIT</code>. Likely violates card-network and SNAP rules; confirm with the processor</td></tr><tr><td>F15</td><td>High</td><td>Safe Drop never recorded; dialog closes as if it worked</td><td>Confirm $100 or $0.00: <code>POST /safedrop</code> returns 500 &quot;companyUuid query parameter is required&quot;</td><td><code>SafeDropCommand.kt:88</code> omits companyUuid and dismisses regardless. Cancel is <code>Button({})</code>; employeeUuid is hard-coded null</td></tr><tr><td>F16</td><td>High</td><td>Vendor Payout Confirm does nothing</td><td>Fill or leave the form empty, Confirm: dialog closes, no API call</td><td><code>ShowVendorPayoutModalCommand.kt:132</code> Confirm only calls <code>dismissDialog()</code></td></tr><tr><td>F8</td><td>High</td><td>Update Quantity and line Discount treat input as cents</td><td>Type 2 → &quot;QTY x 0.02X&quot; (DB quantity 2000); type 10 → &quot;0.10% Discount&quot;</td><td><code>CartItemOptionsDialog.kt:76</code> applies <code>CentsInputTransformation</code> to every action</td></tr><tr><td>F11</td><td>High</td><td>Suspend fails on the server</td><td><code>PATCH /suspend</code> returns 405; suspended carts are lost on restart</td><td>API defines <code>PUT /suspend</code>, and its handler and <code>GET /recall</code> are TODO stubs</td></tr><tr><td>F9</td><td>Medium</td><td>QTY multiplier ignored for product buttons and scans</td><td>3, QTY, Add by SKU → 1X; the pending &quot;3@&quot; applies to the next open amount</td><td><code>addItemByUUIDs</code> / <code>addItemByUPCs</code> never ask the numpad for a quantity</td></tr><tr><td>F18</td><td>Medium</td><td>Register Refund button can&#39;t pick a receipt and reports false success</td><td>Opens &quot;Receipt #null&quot;; Refund shows &quot;Refund Complete&quot; while the API returns 400</td><td><code>ShowRefundModalCommand</code> passes a null receipt; refunds only work by scanning</td></tr><tr><td>F17</td><td>Medium</td><td>No Sale gives no feedback and leaves an orphan transaction</td><td>Drawer unreachable: nothing on screen. DB: R1792708107526tJ INITIALIZED, 0 items, no NO_SALE marker</td><td>Printer and drawer errors are silent app-wide</td></tr><tr><td>F22</td><td>Medium</td><td>Register Print modal is a placeholder</td><td>All three tabs show static &quot;Preview / Print / List&quot; labels, no data</td><td><code>PrintModalViewModel</code> loads nothing</td></tr><tr><td>F13</td><td>Low</td><td>Cart line updates return 404 even when they succeed</td><td>Every quantity, price, discount and void PATCH logged 404; DB shows the change</td><td><code>PATCH /item/{key}</code> handler never calls <code>call.respond()</code>. Unlike F23, the write lands</td></tr><tr><td>F2</td><td>Low</td><td>Top-level updatedAt not bumped on status changes</td><td>Completed sales keep updatedAt = createdAt</td><td>API</td></tr></tbody></table></div>
+<p>Smaller register issues:</p>
+<ul><li><p>Void (whole cart) and Void Item have no confirmation. Cart &quot;Items&quot; still counts a voided line.</p></li><li><p>Card modal shows the raw &quot;Payment Complete: false&quot; and &quot;Balance Due: 4.75&quot; without $. Every card attempt is blocked by a stale unresolved reference (ref 921f5f8cd729), with no manager override.</p></li><li><p>Payout lines look like sales (&quot;$5.00 T&quot;, with a credit price) though Lotto is non-taxable; there&#39;s no Payouts line in the totals. The change modal labels the remaining balance &quot;Cart Total&quot;.</p></li><li><p>Round Up has no on-screen indicator: Total stays $26.91 while Balance Due shows $27.00.</p></li><li><p>Cart Item Actions dialog doesn&#39;t name the item; its hint and Cancel link are nearly invisible.</p></li><li><p>Select Product pickers can&#39;t tell items apart: three &quot;Red Bull Sudachi Lime&quot; products share one barcode, four products are named &quot;Tic&quot;. Department Test&#39;s picker is titled &quot;Dept Name&quot; (stale copy in the button config).</p></li><li><p>A 3X line shows the unit price ($1.50) in the price column, not the line total ($4.50).</p></li></ul>
+<h2 id="time-clock-and-shifts">Time clock and shifts</h2>
+<p>Clock in and clock out work, but the same employee can hold two open shifts and every error is silent.</p>
+<ul><li><p><strong>F5 (high): double clock-in.</strong> Emp 1 already had an open timecard on POS fd735f4359afe7ef. Clock In here created a second open card. Clock Out closed only this POS&#39;s card; a second Clock Out returned 404 with no message, and the list still shows Emp 1 &quot;Clocked In&quot;.</p></li><li><p><strong>F5, second path:</strong> the lock screen&#39;s Continue Shift calls CLOCK_IN, so switching cashier to Emp 1 silently clocked them in again.</p></li><li><p><strong>Stale shifts:</strong> three cards had been open about 600 hours since 09/27. Closing them recorded 605 h and 615 h shifts with no warning or review.</p></li><li><p><strong>F32 (high): Cashier Report Clock Out never works.</strong> It posts CLOCK_OUT with an empty PIN and gets 400 &quot;Invalid employee pin&quot;; the report has no PIN field (<code>CashierReportViewModel.kt</code> ~136).</p></li><li><p><strong>F6 (medium): silent errors.</strong> A wrong PIN returns 400 &quot;No employee with that pin&quot; on both the Time Card and Begin Shift dialogs; nothing is shown. Success has no confirmation either.</p></li><li><p><strong>F7 (low):</strong> the Clock In / Clock Out dialog has no background panel, so its title overlaps the table. The system keyboard appears instead of the POS keyboard.</p></li><li><p>Clocking in when already clocked in on this POS correctly returns the existing card, but says nothing.</p></li></ul>
+<h2 id="security">Security</h2>
+<p>Anyone with logcat access can read every employee PIN and a 30-day refresh token, and any cashier can reach every setting.</p>
+<ul><li><p><strong>F3: employee PINs exposed.</strong> <code>GET /pos/employees/list</code> returns every employee&#39;s <code>employeePin</code> in plaintext, and <code>TimeCardScreenModel</code> logs the response. PINs are stored unhashed in <code>parent-companies.employees</code> and sent as a URL query parameter (<code>?employeePin=</code>) on CLOCK_IN and CLOCK_OUT, so they land in server and proxy logs.</p></li><li><p><strong>F30: OAuth tokens in logcat.</strong> After login, logcat shows the full access, ID and refresh tokens. <code>KtorClient.kt:218</code> calls <code>printStoredTokens()</code> unconditionally, so release builds do it too.</p></li><li><p><strong>F4: previous PIN pre-filled.</strong> After a clock-out, reopening the Time Card dialog shows the last employee&#39;s PIN, unmasked. New typing is capped at 4 digits and ignored, so the next tap acts as the previous employee. The lock screen&#39;s Begin Shift dialog clears its PIN correctly.</p></li><li><p><strong>F29: no manager authorization.</strong> Any unlocked session can change terminal and camera settings, cashback fees, product prices, inventory, departments and register buttons, close the register, exit kiosk mode or log the device out. Logout has no confirmation. Settings also ships a debug &quot;Test&quot; button hard-coded to look up card reference cc3a7f08f147.</p></li></ul>
+<p>Debug Bypass on the lock screen is correctly limited to <code>BuildConfig.DEBUG</code>.</p>
+<h2 id="back-office-screens">Back office screens</h2>
+<p>Inventory, product edit, departments and button layout save correctly; Orders, Customers and Loyalty are unimplemented, and Store Expenses and Cash In/Out crash (see Crashes).</p>
+<div class="table-wrap"><table><thead><tr><th>Screen</th><th>Result</th><th>Issues</th></tr></thead><tbody><tr><td>Receipts</td><td>List and View work</td><td>View shows amounts in scientific notation (&quot;Total: 2.154E+1&quot;, &quot;Cash Tendered: 1.7E+1&quot;) and omits tax, change, payouts and refunds. Totals show &quot;null&quot; for voided and orphan rows. Print fails silently without a printer</td></tr><tr><td>Reports (Z Report)</td><td>Shortcuts and This POS / This Store scope work; Last Month matched the DB (0 sales)</td><td>Header reads &quot;Z Report null&quot;. Same voided-sales and missing-refunds errors as F20. Print Report fails silently</td></tr><tr><td>Buttons</td><td>Department button saved to <code>pos-configs</code> and worked on the register; drag in Edit Layout works</td><td>Saving always writes color #888888 even when untouched. No custom label in Department mode. Back discards unsaved moves without asking. Preview clips multi-line labels</td></tr><tr><td>Inventory</td><td>Add 12 units at $2.00 with 1 write-off saved correctly; History matches</td><td>Stock went to -1 on a sale with no warning. Returned stays 0 after refunds (F23). Summary says &quot;Lost 1&quot; for a write-off. Fields shift when the keyboard opens, so taps land in the wrong field. No record of who adjusted</td></tr><tr><td>Products / Price Lookup</td><td>Search, Add from Look Up and price edit (4.99 → 5.49 → 4.99) work</td><td>&quot;Create New Product&quot; does nothing (a commented-out stub). Edit screen shows internal &quot;Cart Item id&quot; and &quot;Retail Product UUID&quot; text</td></tr><tr><td>Departments</td><td>Edit renames in place</td><td>F25: Create accepts an empty name. &quot;Department Code&quot; is pre-filled with &quot;TODO&quot; and not saved. Dialog title is white on a light background</td></tr><tr><td>Orders, Customers, Loyalty</td><td>Not implemented</td><td>Orders&#39; &quot;Add Order&quot; does nothing; Customers and Loyalty show only a Back button</td></tr><tr><td>Security Cameras</td><td>No camera on the emulator</td><td>Black screen with no &quot;no camera&quot; message; Test Camera opens an empty black box</td></tr><tr><td>Settings</td><td>Kiosk enable/exit and Logout + Cognito login work</td><td>Cash Back Fee field crashes (F28); typing appends to &quot;0.00&quot; giving &quot;0.00100&quot;; the fee preview never updates</td></tr><tr><td>Support</td><td>Static email and phone</td><td>None</td></tr></tbody></table></div>
+<p>Data issues seen along the way: department UUID 019fca3c-5994-7645-8f90-aa07d7b3f218 appears twice in <code>company-branches</code> with different names; &quot;Trident Spearment&quot; typo; Brand is empty on every product; <code>payoutInfo.createdAt</code> is stored as a string while other timestamps are numbers.</p>
+<h2 id="what-works">What works</h2>
+<p>A normal sale with a fresh cart is calculated and stored correctly.</p>
+<div class="table-wrap"><table><thead><tr><th>Flow</th><th>Check</th></tr></thead><tbody><tr><td>Cash sale, exact or with change</td><td>R1792706462635uV: subtotal 299 + tax 15 = 314, tendered 314, COMPLETE, finalized; <code>soldCount</code> 1 → 2</td></tr><tr><td>Tax and card price</td><td>5% half-up on the taxable subtotal; credit price = total × 1.04321 across every cart tested; non-tax amounts excluded from tax</td></tr><tr><td>Partial tender and Next Dollar</td><td>$5 then Next Dollar on $16.54: $12.00 tendered, change $0.46; DB tendered 1700, change 46</td></tr><tr><td>Payouts</td><td>$5 Lotto nets Balance Due; a $10 Scratch Off on an empty cart auto-checks out with $10.00 change (R1792708046760pA)</td></tr><tr><td>Adding items</td><td>Add by UPC / SKU, multi-product pickers, department pickers, Num Pad Amount with QTY, Look Up → Add</td></tr><tr><td>Item edits</td><td>Adjust Price (ADJUSTED tag), cart Discount 10% across all lines, Round Up toggle, line Void Item (DB <code>voided: true</code>)</td></tr><tr><td>Employee switch</td><td>Continue Shift with a different PIN changes the Sales Associate and the transaction&#39;s employeeUuid</td></tr><tr><td>Card failure handling</td><td>With no terminal, Credit, Debit and EBT show an error and cash checkout still works afterwards</td></tr><tr><td>Back office saves</td><td>Inventory update, product price edit, department rename and button layout all persist to MongoDB</td></tr><tr><td>Lock, kiosk, login</td><td>Lock and Continue Shift; kiosk pin and unpin; Logout then Cognito login</td></tr></tbody></table></div>
+<h2 id="not-tested-and-test-data-left-behind">Not tested, and test data left behind</h2>
+<p>Payment-terminal charges and Install Update were out of scope by instruction; everything else listed here was skipped or couldn&#39;t run on an emulator.</p>
+<p><strong>Not tested</strong></p>
+<ul><li><p>Real card charges (Credit, Debit and EBT were tapped once each only to see error handling); Test Payment Terminal, Configure Payment Terminal, Upload Logo and the Settings &quot;Test&quot; button.</p></li><li><p>Install Update (the API&#39;s APK is signed with a different key).</p></li><li><p>Rewards and Cash Check individually (same crash branch as Cupon and Cash Back).</p></li><li><p>Edit Product from a cart line; the create-item flow for a UPC with no price.</p></li><li><p>Printer, cash drawer and camera hardware: none reachable, so only their failure handling was checked.</p></li><li><p>Refunds were reached by emulating a USB barcode scanner with <code>adb shell hid</code>, since refunds can only start from a receipt scan.</p></li></ul>
+<p><strong>Left in the dev database</strong></p>
+<ul><li><p>Transactions: R1792707694928QI, R1792707945173uC (double-refunded, <code>cashRefundedAmountCents</code> 1372), R1792708046760pA, R1792708510260ya, R1792710465301gw; orphans R1792707259484fc (suspended) and R1792708107526tJ (No Sale).</p></li><li><p>Timecards: the 605 h and 615 h stale shifts are now closed. Emp 1 and Emp 2 are clocked in on ffcd9fb5a36f0040; Emp 1 is also still open on fd735f4359afe7ef.</p></li><li><p>Department &quot;QA Test Dept&quot; (01a165d3-2570-77c7-9fe2-4450dafa00a0), created blank and renamed; the UI has no delete.</p></li><li><p>Register button default-0-4 is back to an empty NoOp but now grey (#888888).</p></li><li><p>Old Spice Endurance inventory: +12 added, 1 written off.</p></li><li><p><code>pos-error-logs</code> is shared with other devices (02JDQ2GP, 90YYYUQ5, W841OI79) on the same dev database.</p></li></ul>
+</main>
+<script>
+(function () {
+  var ENUMS = {"21bfd2c3-394f": {"name": "Severity", "options": ["Critical", "High", "Security", "Medium", "Low"]}, "62f26480-5669": {"name": "Status", "options": ["Open", "In progress", "Fixed", "Won't fix"]}};
+  var PALETTE = ["sky", "mineral", "olive", "pencil", "poppy", "fig", "plum"];
+  var ICON = {"search": "M10.361 10.36L13.375 13.38M11.689 7.16C11.689 9.66 9.66 11.69 7.157 11.69C4.654 11.69 2.625 9.66 2.625 7.16C2.625 4.65 4.654 2.62 7.157 2.62C9.66 2.62 11.689 4.65 11.689 7.16Z", "check": "M2.625 8L6.75 12.375L13.375 3.625", "edit": "M5.915 12.52L3.825 13.18C3.352 13.33 3.115 13.4 2.956 13.35C2.817 13.3 2.708 13.19 2.657 13.05C2.599 12.89 2.673 12.65 2.821 12.18L3.476 10.09C3.541 9.88 3.574 9.77 3.621 9.68C3.663 9.59 3.713 9.51 3.771 9.43C3.836 9.34 3.914 9.26 4.07 9.11L4.07 9.11L9.768 3.41L9.768 3.41C10.094 3.09 10.256 2.93 10.425 2.83C10.891 2.56 11.466 2.56 11.931 2.83C12.1 2.93 12.263 3.09 12.588 3.41L12.588 3.41C12.914 3.74 13.077 3.9 13.175 4.07C13.446 4.54 13.446 5.11 13.175 5.58C13.077 5.75 12.914 5.91 12.588 6.24L12.588 6.24L6.889 11.93L6.889 11.93C6.735 12.08 6.657 12.16 6.571 12.23C6.494 12.28 6.412 12.33 6.325 12.38C6.228 12.42 6.124 12.46 5.915 12.52Z"};
+  function color(i) { return PALETTE[i % PALETTE.length]; }
+  function svg(d) {
+    return '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="' + d + '"/></svg>';
+  }
+
+  var pop = document.createElement("div");
+  pop.className = "ldoc-chip-pop dd";
+  pop.hidden = true;
+  pop.innerHTML =
+    '<div class="hd">' + svg(ICON.search) +
+    '<input type="text" placeholder="Find or add an option…" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="ldoc-chip-list"></div>' +
+    '<div class="ls" id="ldoc-chip-list" role="listbox"></div>' +
+    '<div class="ft"><button type="button" class="ftbtn">' + svg(ICON.edit) + '<span>Edit options</span></button></div>';
+  document.body.appendChild(pop);
+  var input = pop.querySelector("input"), list = pop.querySelector(".ls");
+  var owner = null, rows = [], active = null;
+
+  pop.addEventListener("mousedown", function (e) { if (!e.target.closest("input")) e.preventDefault(); });
+  pop.querySelector(".ftbtn").addEventListener("click", function () { close(true); });
+
+  function setActive(row) {
+    if (active) active.classList.remove("is-active");
+    active = row;
+    list.classList.toggle("has-active", !!row);
+    if (!row) { input.removeAttribute("aria-activedescendant"); return; }
+    row.classList.add("is-active");
+    input.setAttribute("aria-activedescendant", row.id);
+    var r = row.getBoundingClientRect(), l = list.getBoundingClientRect();
+    if (r.top < l.top) list.scrollTop -= l.top - r.top;
+    else if (r.bottom > l.bottom) list.scrollTop += r.bottom - l.bottom;
+  }
+
+  function move(step) {
+    if (!rows.length) return;
+    var i = rows.indexOf(active);
+    setActive(rows[i < 0 ? (step > 0 ? 0 : rows.length - 1) : (i + step + rows.length) % rows.length]);
+  }
+
+  function render() {
+    var e = ENUMS[owner.dataset.enum], current = Number(owner.dataset.index);
+    var q = input.value.trim().toLowerCase();
+    list.textContent = ""; rows = []; setActive(null);
+    e.options.forEach(function (name, i) {
+      if (q && name.toLowerCase().indexOf(q) < 0) return;
+      var row = document.createElement("div");
+      row.className = "row" + (i === current ? " is-sel" : "");
+      row.id = "ldoc-chip-list-opt-" + i;
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", "false");
+      if (i === current) row.setAttribute("aria-checked", "true");
+      var dot = document.createElement("span");
+      dot.className = "dd-dot dd-c-" + color(i);
+      var lbl = document.createElement("span");
+      lbl.className = "lbl";
+      lbl.textContent = name;
+      row.append(dot, lbl);
+      if (i === current) row.insertAdjacentHTML("beforeend", svg(ICON.check));
+      row.addEventListener("click", function () { pick(i); });
+      list.appendChild(row);
+      rows.push(row);
+    });
+    if (!rows.length) {
+      var emp = document.createElement("div");
+      emp.className = "emp";
+      emp.textContent = "No matching options";
+      list.appendChild(emp);
+    }
+  }
+
+  function place() {
+    var a = owner.getBoundingClientRect(), p = pop.getBoundingClientRect(), m = 8;
+    var top = a.bottom + 4;
+    if (top + p.height > window.innerHeight - m) top = Math.max(m, a.top - 4 - p.height);
+    var left = Math.max(m, Math.min(a.left, window.innerWidth - p.width - m));
+    pop.style.top = Math.round(top) + "px";
+    pop.style.left = Math.round(left) + "px";
+  }
+
+  function open(chip) {
+    close();
+    owner = chip;
+    owner.dataset.open = "true";
+    owner.setAttribute("aria-expanded", "true");
+    input.value = "";
+    list.setAttribute("aria-label", ENUMS[chip.dataset.enum].name);
+    render();
+    pop.hidden = false;
+    place();
+    input.focus({ preventScroll: true });
+  }
+
+  function close(refocus) {
+    if (!owner) return;
+    var chip = owner;
+    owner = null;
+    delete chip.dataset.open;
+    chip.setAttribute("aria-expanded", "false");
+    pop.hidden = true;
+    if (refocus) chip.focus({ preventScroll: true });
+  }
+
+  function pick(i) {
+    var chip = owner;
+    if (Number(chip.dataset.index) !== i) {
+      chip.className = chip.className.replace(/\bdd-c-[a-z]+/, "dd-c-" + color(i));
+      chip.dataset.index = String(i);
+      chip.querySelector(".t").textContent = ENUMS[chip.dataset.enum].options[i];
+    }
+    close(true);
+  }
+
+  input.addEventListener("input", render);
+  input.addEventListener("keydown", function (e) {
+    if (e.isComposing) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); move(1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
+    else if (e.key === "Enter") {
+      e.preventDefault();
+      var row = active || (input.value.trim() && rows.length === 1 ? rows[0] : null);
+      if (row) row.click();
+    } else if (e.key === "Escape") { e.preventDefault(); close(true); }
+    else if (e.key === "Tab") close();
+  });
+
+  document.addEventListener("click", function (e) {
+    var chip = e.target.closest && e.target.closest('.ldoc-chip[data-chip="dropdown"]');
+    if (chip) { owner === chip ? close() : open(chip); return; }
+    if (!pop.contains(e.target)) close();
+  });
+  document.addEventListener("keydown", function (e) {
+    var chip = document.activeElement;
+    if (!owner && chip && chip.matches && chip.matches('.ldoc-chip[data-chip="dropdown"]') &&
+        (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); open(chip); }
+  });
+  window.addEventListener("scroll", function (e) { if (owner && !pop.contains(e.target)) close(); }, true);
+  window.addEventListener("resize", function () { close(); });
+})();
+</script>
+</body>
+</html>
