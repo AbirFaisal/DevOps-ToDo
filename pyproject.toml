@@ -1,3 +1,8 @@
+[project]
+name = "devopstodo"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE.md"]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]

@@ -354,3 +354,17 @@ tests/test_backup.py       # backup format, restore round trip and validation te
 tests/test_s3_backup.py    # S3 schedule, upload, startup restore and status tests
 scripts/                   # optional end-to-end smoke checks
 ```
+
+## License
+
+DevOps ToDo is Copyright (C) 2026 Abir Faisal and is free software: you can redistribute
+it and/or modify it under the terms of the GNU General Public License as published by the
+Free Software Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+The full license text is in [LICENSE.md](LICENSE.md).
+SPDX-License-Identifier: `GPL-3.0-or-later`.
