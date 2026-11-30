@@ -162,6 +162,7 @@ def test_restore_round_trip_restores_all_tables(client):
     token = client.post("/api/tokens", headers=bob_headers, json={"name": "bob-agent"}).json()
 
     saved = backup(client, admin)
+    assert "details" not in saved["tables"]["issues"][0]
 
     # Mutate everything, then restore the earlier snapshot.
     client.post("/api/projects", headers=admin, json={"name": "Extra", "key": "EXTRA"})
@@ -213,6 +214,30 @@ def test_restore_round_trip_restores_all_tables(client):
     )
     assert created.status_code == 201, created.text
     assert created.json()["ref"] == "WEB-2"
+
+
+def test_restore_accepts_backups_with_legacy_details(client):
+    admin = auth_headers(client)
+    project = client.post(
+        "/api/projects", headers=admin, json={"name": "Web", "key": "WEB"}
+    ).json()
+    client.post(
+        f"/api/projects/{project['id']}/issues",
+        headers=admin,
+        json={"finding": "Buttons overlap", "repro": "open settings"},
+    )
+    legacy = copy.deepcopy(backup(client, admin))
+    legacy["tables"]["issues"][0]["details"] = "old long-form evidence"
+
+    response = restore(client, admin, legacy)
+    assert response.status_code == 200, response.text
+
+    issues = client.get(
+        f"/api/projects/{project['id']}/issues", headers=admin
+    ).json()
+    assert issues[0]["repro"] == "open settings"
+    assert "details" not in issues[0]
+    assert "old long-form evidence" not in json.dumps(backup(client, admin))
 
 
 def test_restore_reapplies_config_admin_and_agent(tmp_path):

@@ -38,7 +38,6 @@ async def mcp_check(token: str):
                         "severity": "High",
                         "status": "Open",
                         "repro": "call create_issue",
-                        "details": "via streamable HTTP",
                     },
                 )
                 print("MCP create result:", result.content[0].text[:400])

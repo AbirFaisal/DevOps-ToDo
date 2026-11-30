@@ -27,7 +27,6 @@ class ProjectUpdate(BaseModel):
 class IssueCreate(BaseModel):
     finding: str = Field(min_length=1, max_length=300)
     repro: str = Field(default="", max_length=1000)
-    details: str = Field(default="", max_length=20000)
     severity: Optional[str] = Field(default=None, max_length=40)
     status: Optional[str] = Field(default=None, max_length=40)
 
@@ -35,7 +34,6 @@ class IssueCreate(BaseModel):
 class IssueUpdate(BaseModel):
     finding: Optional[str] = Field(default=None, min_length=1, max_length=300)
     repro: Optional[str] = Field(default=None, max_length=1000)
-    details: Optional[str] = Field(default=None, max_length=20000)
     severity: Optional[str] = Field(default=None, max_length=40)
     status: Optional[str] = Field(default=None, max_length=40)
 

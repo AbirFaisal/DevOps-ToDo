@@ -106,13 +106,23 @@ def main():
             page.click("#new-issue-btn")
             page.wait_for_selector(".modal")
             page.fill(".modal input[name=finding]", "Disk almost full on db-1")
-            page.fill(".modal input[name=repro]", "df -h on db-1")
-            page.fill(".modal textarea[name=details]", "root is at 94% and growing")
+            page.fill(".modal textarea[name=repro]", "df -h on db-1\nroot is at 94%")
+            assert page.locator(
+                ".modal label.field:has-text('Details') textarea[name=repro]"
+            ).count() == 1
+            assert page.locator(".modal input[name=repro]").count() == 0
             page.select_option(".modal select[name=severity]", "High")
             page.click(".modal-foot button:has-text('Create issue')")
             page.wait_for_selector("text=INFRA-1")
             row = page.locator("#issues-body tr").first
             assert "Disk almost full on db-1" in row.inner_text()
+            assert "df -h on db-1" in row.inner_text()
+            assert "root is at 94%" in row.inner_text()
+            details_cell = row.locator("td.col-repro")
+            assert details_cell.evaluate(
+                "el => getComputedStyle(el.querySelector('.details-text')).whiteSpace"
+            ) == "pre-wrap"
+            assert "\n" in details_cell.inner_text()
             chips = row.locator(".ldoc-chip").evaluate_all(
                 """els => els.map(el => {
                     const s = getComputedStyle(el);
@@ -148,7 +158,7 @@ def main():
             page.click("#new-issue-btn")
             page.wait_for_selector(".modal")
             page.fill(".modal input[name=finding]", "TLS certificate expires in 7 days")
-            page.fill(".modal input[name=repro]", "openssl s_client -connect api:443")
+            page.fill(".modal textarea[name=repro]", "openssl s_client -connect api:443")
             page.select_option(".modal select[name=severity]", "High")
             page.select_option(".modal select[name=status]", "Open")
             page.click(".modal-foot button:has-text('Create issue')")

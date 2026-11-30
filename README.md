@@ -11,8 +11,7 @@ file and update issues directly.
 - **Project tabs** — each project has its own issue table; admins manage projects.
 - **Full issue CRUD** — create and edit in a modal, delete with confirmation, and change
   severity/status inline with the same chip dropdowns as the reference design.
-- **Fields match `example.html`** — Severity, ID (`INFRA-12`), Finding, Repro in a phrase,
-  Status, plus optional longer Details.
+- **Fields match `example.html`** — Severity, ID (`INFRA-12`), Finding, Details, and Status.
 - **Multi-user auth** — username/password login, JWT bearer sessions, PBKDF2 password
   hashing, login throttling.
 - **Roles** — admins manage users and projects; every signed-in user can CRUD issues in
@@ -139,7 +138,7 @@ same endpoint. Personal tokens are shown once and stored as SHA-256 hashes.
 | `metadata` | Return allowed severities/statuses and the project list. |
 | `list_issues` | List issues, optionally filtered by status, severity or text. |
 | `get_issue` | Fetch one issue by `INFRA-12` or numeric id. |
-| `create_issue` | Create an issue (`project`, `finding`, optional `severity`, `status`, `repro`, `details`). |
+| `create_issue` | Create an issue (`project`, `finding`, optional `severity`, `status`, `repro`). |
 | `update_issue` | Update any subset of fields. |
 | `delete_issue` | Delete an issue. |
 | `bulk_create_issues` | Create up to 100 issues in one call. |

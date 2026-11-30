@@ -25,7 +25,6 @@ ISSUE_REF_RE = re.compile(r"^([A-Za-z0-9_-]+)-(\d+)$")
 
 MAX_TITLE = 300
 MAX_REPRO = 1000
-MAX_DETAILS = 20000
 MAX_DESCRIPTION = 2000
 MAX_DISPLAY_NAME = 120
 MAX_USERNAME = 32
@@ -99,7 +98,6 @@ def _issue_dict(row: sqlite3.Row) -> Dict[str, Any]:
         "seq": row["seq"],
         "finding": row["finding"],
         "repro": row["repro"],
-        "details": row["details"],
         "severity": row["severity"],
         "status": row["status"],
         "created_by": row["created_by"],
@@ -112,7 +110,7 @@ def _issue_dict(row: sqlite3.Row) -> Dict[str, Any]:
 
 
 ISSUE_SELECT = """
-SELECT i.id, i.project_id, i.seq, i.finding, i.repro, i.details, i.severity, i.status,
+SELECT i.id, i.project_id, i.seq, i.finding, i.repro, i.severity, i.status,
        i.created_by, i.updated_by, i.created_at, i.updated_at,
        p.key AS project_key, p.name AS project_name,
        cu.username AS created_by_name, uu.username AS updated_by_name
@@ -675,10 +673,9 @@ def list_issues(
             sql += (
                 " AND ((p.key || '-' || i.seq) LIKE ? ESCAPE '\\'"
                 " OR i.finding LIKE ? ESCAPE '\\'"
-                " OR i.repro LIKE ? ESCAPE '\\'"
-                " OR i.details LIKE ? ESCAPE '\\')"
+                " OR i.repro LIKE ? ESCAPE '\\')"
             )
-            params.extend([needle, needle, needle, needle])
+            params.extend([needle, needle, needle])
         sql += " ORDER BY i.seq ASC LIMIT ?"
         params.append(_clamp_int(limit, settings.page_size, 1, 2000))
         rows = conn.execute(sql, params).fetchall()
@@ -716,11 +713,9 @@ def _prepare_issue_fields(
     severity: Optional[str] = None,
     status: Optional[str] = None,
     repro: Any = "",
-    details: Any = "",
-) -> Tuple[str, str, str, str, str]:
+) -> Tuple[str, str, str, str]:
     clean_finding = _clean_text(finding, "Finding", MAX_TITLE, required=True)
-    clean_repro = _clean_text(repro, "Repro", MAX_REPRO)
-    clean_details = _clean_text(details, "Details", MAX_DETAILS)
+    clean_repro = _clean_text(repro, "Details", MAX_REPRO)
     severity_value = normalize_choice(
         severity if severity not in (None, "") else settings.default_severity,
         settings.severities,
@@ -731,7 +726,7 @@ def _prepare_issue_fields(
         settings.statuses,
         "status",
     )
-    return clean_finding, clean_repro, clean_details, severity_value, status_value
+    return clean_finding, clean_repro, severity_value, status_value
 
 
 def _allocate_next_seq(conn, project_id: int) -> int:
@@ -751,10 +746,9 @@ def create_issue(
     severity: Optional[str] = None,
     status: Optional[str] = None,
     repro: str = "",
-    details: str = "",
 ) -> Dict[str, Any]:
-    clean_finding, clean_repro, clean_details, severity_value, status_value = (
-        _prepare_issue_fields(settings, finding, severity, status, repro, details)
+    clean_finding, clean_repro, severity_value, status_value = (
+        _prepare_issue_fields(settings, finding, severity, status, repro)
     )
     with write_connection(settings) as conn:
         project = _resolve_project(conn, project_ref)
@@ -762,15 +756,14 @@ def create_issue(
         now = utcnow()
         cur = conn.execute(
             """INSERT INTO issues
-               (project_id, seq, finding, repro, details, severity, status,
+               (project_id, seq, finding, repro, severity, status,
                 created_by, updated_by, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 project["id"],
                 seq,
                 clean_finding,
                 clean_repro,
-                clean_details,
                 severity_value,
                 status_value,
                 actor_id,
@@ -796,7 +789,7 @@ def bulk_create_issues(
     if len(items) > 100:
         raise InvalidError("At most 100 issues can be created at once")
 
-    prepared: List[Tuple[str, str, str, str, str]] = []
+    prepared: List[Tuple[str, str, str, str]] = []
     for index, item in enumerate(items):
         if not isinstance(item, dict):
             raise InvalidError(f"issues[{index}] must be an object")
@@ -808,7 +801,6 @@ def bulk_create_issues(
                     severity=item.get("severity"),
                     status=item.get("status"),
                     repro=item.get("repro", ""),
-                    details=item.get("details", ""),
                 )
             )
         except InvalidError as exc:
@@ -818,19 +810,18 @@ def bulk_create_issues(
         project = _resolve_project(conn, project_ref)
         now = utcnow()
         created: List[Dict[str, Any]] = []
-        for clean_finding, clean_repro, clean_details, severity_value, status_value in prepared:
+        for clean_finding, clean_repro, severity_value, status_value in prepared:
             seq = _allocate_next_seq(conn, project["id"])
             cur = conn.execute(
                 """INSERT INTO issues
-                   (project_id, seq, finding, repro, details, severity, status,
+                   (project_id, seq, finding, repro, severity, status,
                     created_by, updated_by, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     project["id"],
                     seq,
                     clean_finding,
                     clean_repro,
-                    clean_details,
                     severity_value,
                     status_value,
                     actor_id,
@@ -852,7 +843,6 @@ def update_issue(
     ref: Any,
     finding: Optional[str] = None,
     repro: Optional[str] = None,
-    details: Optional[str] = None,
     severity: Optional[str] = None,
     status: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -863,10 +853,7 @@ def update_issue(
         values.append(_clean_text(finding, "Finding", MAX_TITLE, required=True))
     if repro is not None:
         sets.append("repro = ?")
-        values.append(_clean_text(repro, "Repro", MAX_REPRO))
-    if details is not None:
-        sets.append("details = ?")
-        values.append(_clean_text(details, "Details", MAX_DETAILS))
+        values.append(_clean_text(repro, "Details", MAX_REPRO))
     if severity is not None:
         sets.append("severity = ?")
         values.append(normalize_choice(severity, settings.severities, "severity"))

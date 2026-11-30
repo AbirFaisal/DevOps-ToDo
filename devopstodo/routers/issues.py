@@ -48,7 +48,6 @@ def create_issue(
         severity=payload.severity,
         status=payload.status,
         repro=payload.repro,
-        details=payload.details,
     )
 
 

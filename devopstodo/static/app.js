@@ -529,7 +529,7 @@
       if (state.filters.severity && issue.severity !== state.filters.severity) return false;
       if (state.filters.status && issue.status !== state.filters.status) return false;
       if (!query) return true;
-      return [issue.ref, issue.finding, issue.repro, issue.details]
+      return [issue.ref, issue.finding, issue.repro]
         .some((value) => String(value || '').toLowerCase().includes(query));
     });
   }
@@ -554,7 +554,7 @@
     findingCell.append(findingButton);
 
     const reproCell = el('td', { class: 'col-repro' });
-    reproCell.append(el('span', { class: 'repro-text', text: issue.repro || '—' }));
+    reproCell.append(el('span', { class: 'repro-text details-text', text: issue.repro || '—' }));
 
     const statusCell = el('td');
     statusCell.append(makeChip(issue, 'status'));
@@ -700,23 +700,20 @@
       isEdit
     );
 
-    const repro = el('input', {
+    const repro = el('textarea', {
       name: 'repro',
+      rows: '3',
       maxlength: '1000',
-      placeholder: 'Short reproduction, e.g. “Deploy, then refresh the dashboard”',
+      placeholder: 'Short detail, e.g. “Deploy, then refresh the dashboard”',
     });
     if (isEdit) repro.value = issue.repro;
-
-    const details = el('textarea', { name: 'details', rows: '6', maxlength: '20000' });
-    if (isEdit) details.value = issue.details;
 
     const error = el('p', { class: 'form-error', hidden: 'hidden' });
 
     form.append(
       field('Finding', finding),
       el('div', { class: 'field-row' }, field('Severity', severity), field('Status', status)),
-      field('Repro in a phrase', repro),
-      field('Details (optional)', details, 'Evidence, cause, links — shown when the issue is opened.'),
+      field('Details', repro),
       error,
       el('button', { type: 'submit', hidden: 'hidden' })
     );
@@ -733,7 +730,6 @@
       const payload = {
         finding: finding.value.trim(),
         repro: repro.value.trim(),
-        details: details.value,
         severity: severity.value,
         status: status.value,
       };
@@ -748,7 +744,6 @@
           const patch = {};
           if (payload.finding !== issue.finding) patch.finding = payload.finding;
           if (payload.repro !== (issue.repro || '')) patch.repro = payload.repro;
-          if (payload.details.trim() !== (issue.details || '')) patch.details = payload.details;
           if (payload.severity !== issue.severity) patch.severity = payload.severity;
           if (payload.status !== issue.status) patch.status = payload.status;
           if (Object.keys(patch).length === 0) {

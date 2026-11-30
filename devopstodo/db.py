@@ -37,7 +37,6 @@ CREATE TABLE IF NOT EXISTS issues (
     seq             INTEGER NOT NULL,
     finding         TEXT NOT NULL,
     repro           TEXT NOT NULL DEFAULT '',
-    details         TEXT NOT NULL DEFAULT '',
     severity        TEXT NOT NULL,
     status          TEXT NOT NULL,
     created_by      INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -101,6 +100,59 @@ def _migrate(conn: sqlite3.Connection) -> None:
             "CREATE INDEX IF NOT EXISTS idx_issues_project_severity ON issues(project_id, severity COLLATE NOCASE)"
         )
         conn.execute("PRAGMA user_version = 1")
+
+    if version < 2:
+        if "details" in _table_columns(conn, "issues"):
+            try:
+                conn.execute("ALTER TABLE issues DROP COLUMN details")
+            except sqlite3.OperationalError:
+                _rebuild_issues_without_details(conn)
+        conn.execute("PRAGMA user_version = 2")
+
+
+def _rebuild_issues_without_details(conn: sqlite3.Connection) -> None:
+    """Drop the details column on SQLite versions without ALTER TABLE DROP COLUMN."""
+    conn.execute(
+        """CREATE TABLE issues_v2 (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id      INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            seq             INTEGER NOT NULL,
+            finding         TEXT NOT NULL,
+            repro           TEXT NOT NULL DEFAULT '',
+            severity        TEXT NOT NULL,
+            status          TEXT NOT NULL,
+            created_by      INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            updated_by      INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            created_at      TEXT NOT NULL,
+            updated_at      TEXT NOT NULL,
+            UNIQUE (project_id, seq)
+        )"""
+    )
+    conn.execute(
+        """INSERT INTO issues_v2
+           (id, project_id, seq, finding, repro, severity, status,
+            created_by, updated_by, created_at, updated_at)
+           SELECT id, project_id, seq, finding, repro, severity, status,
+                  created_by, updated_by, created_at, updated_at
+           FROM issues"""
+    )
+    conn.execute("DROP TABLE issues")
+    conn.execute("ALTER TABLE issues_v2 RENAME TO issues")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_issues_project ON issues(project_id, seq)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_issues_status ON issues(status)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_issues_severity ON issues(severity)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_issues_project_status ON issues(project_id, status COLLATE NOCASE)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_issues_project_severity ON issues(project_id, severity COLLATE NOCASE)"
+    )
 
 
 def init_db(db_path: str) -> None:

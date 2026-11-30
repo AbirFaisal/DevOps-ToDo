@@ -11,6 +11,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from devopstodo import services
 from devopstodo.config import ConfigError, Settings, ensure_config, load_settings
+from devopstodo.db import SCHEMA
 from devopstodo.main import create_app
 from devopstodo.mcp_server import build_mcp
 
@@ -225,7 +226,6 @@ def test_project_and_issue_crud(client):
         json={
             "finding": "Disk almost full",
             "repro": "df -h",
-            "details": "root is at 94%",
             "severity": "high",
             "status": "open",
         },
@@ -236,6 +236,7 @@ def test_project_and_issue_crud(client):
     assert issue["severity"] == "High"
     assert issue["status"] == "Open"
     assert issue["created_by_name"] == "admin"
+    assert "details" not in issue
 
     second = client.post(
         f"/api/projects/{project['id']}/issues",
@@ -260,12 +261,12 @@ def test_project_and_issue_crud(client):
     patched = client.patch(
         "/api/issues/INFRA-1",
         headers=admin,
-        json={"severity": "Medium", "status": "In progress", "details": "root at 97%"},
+        json={"severity": "Medium", "status": "In progress", "repro": "df -h /"},
     )
     assert patched.status_code == 200, patched.text
     assert patched.json()["severity"] == "Medium"
     assert patched.json()["status"] == "In progress"
-    assert patched.json()["details"] == "root at 97%"
+    assert patched.json()["repro"] == "df -h /"
 
     # Filters.
     assert [item["ref"] for item in client.get(
@@ -749,6 +750,45 @@ def test_bulk_create_issues_is_atomic(tmp_path):
     assert created["ref"] == "OPS-1"
 
 
+def test_migrates_v1_database_dropping_details(tmp_path):
+    db_file = tmp_path / "test.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.executescript(SCHEMA)
+    conn.execute("ALTER TABLE issues ADD COLUMN details TEXT NOT NULL DEFAULT ''")
+    conn.execute(
+        """INSERT INTO projects (key, name, description, position, next_seq, created_at)
+           VALUES ('OPS', 'Ops', '', 1, 6, '2026-01-01T00:00:00Z')"""
+    )
+    conn.execute(
+        """INSERT INTO issues
+           (id, project_id, seq, finding, repro, details, severity, status, created_at, updated_at)
+           VALUES (42, 1, 6, 'Legacy issue', 'I ran the deploy', 'long evidence', 'High', 'Open',
+                   '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"""
+    )
+    conn.execute("PRAGMA user_version = 1")
+    conn.commit()
+    conn.close()
+
+    settings = make_settings(tmp_path)
+    with TestClient(create_app(settings)) as client:
+        admin = auth_headers(client)
+        issue = client.get("/api/issues/OPS-6", headers=admin).json()
+        assert issue["id"] == 42
+        assert issue["repro"] == "I ran the deploy"
+        assert "details" not in issue
+        created = client.post(
+            "/api/projects/1/issues", headers=admin, json={"finding": "Post-migration"}
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["ref"] == "OPS-7"
+
+    conn = sqlite3.connect(str(db_file))
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert "details" not in {row[1] for row in conn.execute("PRAGMA table_info(issues)")}
+    assert conn.execute("SELECT COUNT(*) FROM issues").fetchone()[0] == 2
+    conn.close()
+
+
 def test_migrates_pre_v1_database(tmp_path):
     db_file = tmp_path / "test.db"
     conn = sqlite3.connect(str(db_file))
@@ -806,7 +846,12 @@ def test_migrates_pre_v1_database(tmp_path):
         assert created.json()["ref"] == "OPS-6"
 
     conn = sqlite3.connect(str(db_file))
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(issues)")}
+    assert "details" not in columns
+    assert "repro" in columns
+    assert conn.execute("SELECT finding FROM issues WHERE id = 1").fetchone()[0] == "Legacy issue"
+    assert conn.execute("SELECT COUNT(*) FROM issues").fetchone()[0] == 2
     conn.close()
 
 

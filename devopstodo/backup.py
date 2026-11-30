@@ -81,7 +81,6 @@ def export_backup(settings) -> Dict[str, Any]:
                 "seq": row["seq"],
                 "finding": row["finding"],
                 "repro": row["repro"],
-                "details": row["details"],
                 "severity": row["severity"],
                 "status": row["status"],
                 "created_by": row["created_by"],
@@ -90,7 +89,7 @@ def export_backup(settings) -> Dict[str, Any]:
                 "updated_at": row["updated_at"],
             }
             for row in conn.execute(
-                """SELECT id, project_id, seq, finding, repro, details, severity, status,
+                """SELECT id, project_id, seq, finding, repro, severity, status,
                           created_by, updated_by, created_at, updated_at
                    FROM issues ORDER BY id"""
             )
@@ -327,12 +326,6 @@ def _validate_issues(
                     services.MAX_REPRO,
                     required=False,
                 ),
-                "details": _text(
-                    row.get("details"),
-                    f"{prefix}.details",
-                    services.MAX_DETAILS,
-                    required=False,
-                ),
                 "severity": _text(row.get("severity"), f"{prefix}.severity", 40),
                 "status": _text(row.get("status"), f"{prefix}.status", 40),
                 "created_by": created_by,
@@ -478,9 +471,9 @@ def _insert_projects(conn: sqlite3.Connection, projects: List[Dict[str, Any]]) -
 def _insert_issues(conn: sqlite3.Connection, issues: List[Dict[str, Any]]) -> None:
     conn.executemany(
         """INSERT INTO issues
-           (id, project_id, seq, finding, repro, details, severity, status,
+           (id, project_id, seq, finding, repro, severity, status,
             created_by, updated_by, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         [
             (
                 row["id"],
@@ -488,7 +481,6 @@ def _insert_issues(conn: sqlite3.Connection, issues: List[Dict[str, Any]]) -> No
                 row["seq"],
                 row["finding"],
                 row["repro"],
-                row["details"],
                 row["severity"],
                 row["status"],
                 row["created_by"],

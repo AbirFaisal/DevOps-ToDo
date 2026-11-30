@@ -119,7 +119,6 @@ def build_mcp(settings) -> MCPServer:
         severity: Optional[str] = None,
         status: Optional[str] = None,
         repro: str = "",
-        details: str = "",
     ) -> Dict[str, Any]:
         """Create an issue in a project and return it.
 
@@ -135,7 +134,6 @@ def build_mcp(settings) -> MCPServer:
                 severity=severity,
                 status=status,
                 repro=repro,
-                details=details,
             )
         except Exception as exc:
             raise fail(exc) from exc
@@ -146,7 +144,6 @@ def build_mcp(settings) -> MCPServer:
         issue_id: str,
         finding: Optional[str] = None,
         repro: Optional[str] = None,
-        details: Optional[str] = None,
         severity: Optional[str] = None,
         status: Optional[str] = None,
     ) -> Dict[str, Any]:
@@ -159,7 +156,6 @@ def build_mcp(settings) -> MCPServer:
                 issue_id,
                 finding=finding,
                 repro=repro,
-                details=details,
                 severity=severity,
                 status=status,
             )
@@ -181,7 +177,7 @@ def build_mcp(settings) -> MCPServer:
         ctx: Context, project: str, issues: List[Dict[str, Any]]
     ) -> List[Dict[str, Any]]:
         """Create several issues at once (max 100) atomically. Each item accepts
-        the same fields as create_issue: finding, severity, status, repro, details."""
+        the same fields as create_issue: finding, severity, status, repro."""
         user = authenticate(ctx)
         try:
             return services.bulk_create_issues(settings, user["id"], project, issues)
