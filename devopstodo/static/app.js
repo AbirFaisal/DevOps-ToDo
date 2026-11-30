@@ -48,6 +48,7 @@
   let sessionExpired = false;
   let issuesRequestSeq = 0;
   let pendingRestore = null;
+  let branding = null;
 
   // ------------------------------------------------------------------ boot
   document.addEventListener('DOMContentLoaded', init);
@@ -55,6 +56,7 @@
   function init() {
     cacheElements();
     bindEvents();
+    loadBranding();
     if (state.token) {
       restoreSession();
     } else {
@@ -279,12 +281,34 @@
     if (notify && wasSignedIn) toast('Signed out', 'success');
   }
 
+  function appTitle() {
+    const name = branding?.app_name || state.meta?.app_name || 'DevOps ToDo';
+    const company = (branding?.company_name ?? state.meta?.company_name ?? '').trim();
+    return company ? `${name} - ${company}` : name;
+  }
+
+  function applyBranding() {
+    const title = appTitle();
+    if (els.appName) els.appName.textContent = title;
+    if (els.loginAppName) els.loginAppName.textContent = title;
+    if (!state.user) document.title = title;
+  }
+
+  async function loadBranding() {
+    try {
+      branding = await api('/api/meta/public');
+      applyBranding();
+    } catch (_err) {
+      // Keep the static fallback title when branding is unavailable.
+    }
+  }
+
   function showLogin() {
     els.topbarWrap.hidden = true;
     hideViews();
     els.loginView.hidden = false;
     els.loginError.hidden = true;
-    document.title = 'Sign in · ' + (state.meta?.app_name || 'DevOps ToDo');
+    document.title = 'Sign in · ' + appTitle();
     els.loginUsername.focus();
   }
 
@@ -318,8 +342,9 @@
   // ------------------------------------------------------------------ meta
   function applyMeta() {
     if (!state.meta) return;
-    els.appName.textContent = state.meta.app_name;
-    els.loginAppName.textContent = state.meta.app_name;
+    const title = appTitle();
+    els.appName.textContent = title;
+    els.loginAppName.textContent = title;
     populateFilter(els.severityFilter, 'All severities', state.meta.severities, state.filters.severity);
     populateFilter(els.statusFilter, 'All statuses', state.meta.statuses, state.filters.status);
     els.tokenNote.textContent = '';
@@ -337,7 +362,7 @@
         el('span', { text: 'Tokens still work as REST API bearer credentials.' })
       );
     }
-    document.title = state.meta.app_name;
+    document.title = appTitle();
   }
 
   function populateFilter(select, allLabel, options, current) {
@@ -393,7 +418,7 @@
     els.boardTitle.textContent = project.name;
     els.newIssueBtn.hidden = false;
     els.issuesTable.hidden = false;
-    document.title = `${project.name} · ${state.meta?.app_name || 'DevOps ToDo'}`;
+    document.title = `${project.name} · ${appTitle()}`;
     await loadIssues();
   }
 

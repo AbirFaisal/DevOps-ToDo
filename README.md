@@ -66,6 +66,7 @@ paths resolve against the directory containing the config file.
 | Key | Purpose |
 | --- | --- |
 | `app.name` | Name shown in the header and login page. |
+| `app.company_name` | Optional suffix shown as `app.name - company_name`. |
 | `app.host`, `app.port` | Bind address and port used by `run.py`. |
 | `database.path` | SQLite file path. |
 | `auth.jwt_secret` | HMAC secret for JWTs. Generate a long random value. |
@@ -155,6 +156,7 @@ token as a bearer token.
 | `/api/auth/login` | POST | `{username, password}` → JWT |
 | `/api/auth/me` | GET | Current user |
 | `/api/meta` | GET | App name, enums, MCP path |
+| `/api/meta/public` | GET | App and company name (no auth) |
 | `/api/projects` | GET, POST | Create is admin-only |
 | `/api/projects/{id}` | GET, PATCH, DELETE | PATCH/DELETE admin-only |
 | `/api/projects/{id}/issues` | GET, POST | Filters: `status`, `severity`, `q`, `limit` |

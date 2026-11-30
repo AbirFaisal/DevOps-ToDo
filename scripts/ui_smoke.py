@@ -41,7 +41,11 @@ def main():
 
     shots = Path(tempfile.mkdtemp(prefix="dtd-ui-"))
     config_path = shots / "config.yaml"
-    config_path.write_text((ROOT / "config.example.yaml").read_text())
+    config_path.write_text(
+        (ROOT / "config.example.yaml")
+        .read_text()
+        .replace('company_name: ""', 'company_name: "Acme Corp"', 1)
+    )
     ensure_config(config_path)
     settings = load_settings(config_path)
 
@@ -66,11 +70,17 @@ def main():
 
             page.goto(BASE)
             page.wait_for_selector("#login-view:not([hidden])")
+            page.wait_for_selector(
+                "#login-app-name:has-text('DevOps ToDo - Acme Corp')"
+            )
+            assert "Acme Corp" in page.title()
             page.fill("#login-username", settings.admin_username)
             page.fill("#login-password", settings.admin_password)
             page.click("#login-submit")
             try:
                 page.wait_for_selector("#topbar-wrap:not([hidden])", timeout=15000)
+                assert page.inner_text("#app-name") == "DevOps ToDo - Acme Corp"
+                assert "Acme Corp" in page.title()
             except Exception:
                 print("LOGIN FAILED")
                 print("login error:", page.locator("#login-error").inner_text())

@@ -296,6 +296,11 @@ class Settings:
 
         app_cfg = _mapping(data, "app")
         self.app_name = _string(app_cfg.get("name", "DevOps ToDo"), "app.name")
+        self.company_name = str(app_cfg.get("company_name", "") or "").strip()
+        if len(self.company_name) > 80:
+            raise ConfigError(
+                "config.yaml: app.company_name must be 80 characters or fewer"
+            )
         self.host = str(app_cfg.get("host", "0.0.0.0"))
         self.port = _int(app_cfg.get("port", 8000), "app.port", minimum=1, maximum=65535)
 
@@ -377,6 +382,7 @@ class Settings:
         """Configuration safe to expose to signed-in browser clients."""
         return {
             "app_name": self.app_name,
+            "company_name": self.company_name,
             "severities": self.severities,
             "statuses": self.statuses,
             "page_size": self.page_size,

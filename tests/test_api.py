@@ -649,6 +649,38 @@ def test_mcp_disabled_rejects_shared_token(tmp_path):
         assert client.get("/api/auth/me", headers=shared_headers).status_code == 401
 
 
+def test_company_name_defaults_to_empty(tmp_path):
+    assert make_settings(tmp_path).company_name == ""
+
+
+def test_company_name_is_trimmed_and_exposed(tmp_path):
+    settings = make_settings(tmp_path)
+    data = dict(settings.data)
+    data["app"] = dict(data["app"], company_name="  Acme Corp  ")
+    custom = Settings(data, tmp_path)
+    assert custom.company_name == "Acme Corp"
+
+    with TestClient(create_app(custom)) as client:
+        public = client.get("/api/meta/public")
+        assert public.status_code == 200
+        assert public.json() == {
+            "app_name": "Test ToDo",
+            "company_name": "Acme Corp",
+        }
+        admin = auth_headers(client)
+        meta = client.get("/api/meta", headers=admin).json()
+        assert meta["app_name"] == "Test ToDo"
+        assert meta["company_name"] == "Acme Corp"
+
+
+def test_company_name_too_long_rejected(tmp_path):
+    settings = make_settings(tmp_path)
+    data = dict(settings.data)
+    data["app"] = dict(data["app"], company_name="x" * 81)
+    with pytest.raises(ConfigError):
+        Settings(data, tmp_path)
+
+
 def test_page_size_up_to_2000_allowed(tmp_path):
     settings = make_settings(tmp_path)
     data = dict(settings.data)
