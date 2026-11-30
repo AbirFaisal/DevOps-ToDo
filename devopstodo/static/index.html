@@ -27,6 +27,7 @@
           <button type="button" role="menuitem" data-action="tokens">API tokens</button>
           <button type="button" role="menuitem" data-action="users" id="menu-users" hidden>Users</button>
           <button type="button" role="menuitem" data-action="projects" id="menu-projects" hidden>Manage projects</button>
+          <button type="button" role="menuitem" data-action="backup" id="menu-backup" hidden>Backup &amp; restore</button>
           <div class="menu-sep"></div>
           <button type="button" role="menuitem" data-action="logout" class="danger-text">Log out</button>
         </div>
@@ -174,6 +175,34 @@
         <tbody id="tokens-body"></tbody>
       </table>
       <div class="empty" id="tokens-empty" hidden>No tokens yet.</div>
+    </div>
+  </section>
+
+  <section id="backup-view" class="view" hidden>
+    <div class="page-head">
+      <div class="page-head-text">
+        <h1>Backup &amp; restore</h1>
+        <p class="muted">Download a JSON snapshot of the database, or replace everything from one.</p>
+      </div>
+    </div>
+    <div class="backup-grid">
+      <div class="backup-card">
+        <h2>Download backup</h2>
+        <p class="muted">A full snapshot of users, API tokens, projects and issues. Password and token hashes are included, so store the file securely.</p>
+        <button type="button" class="btn btn-primary" id="download-backup-btn">Download JSON</button>
+      </div>
+      <div class="backup-card">
+        <h2>Restore backup</h2>
+        <p class="muted">Restoring replaces every user, API token, project and issue. Download a backup first — this cannot be undone.</p>
+        <input type="file" id="restore-file" accept="application/json,.json" hidden>
+        <button type="button" class="btn" id="choose-backup-btn">Choose backup file…</button>
+        <div class="restore-preview" id="restore-preview" hidden></div>
+      </div>
+    </div>
+    <div class="backup-card backup-s3" id="s3-backup-card" hidden>
+      <h2>S3 backup</h2>
+      <div class="s3-status" id="s3-status"></div>
+      <button type="button" class="btn" id="s3-run-btn" hidden>Back up now</button>
     </div>
   </section>
 </main>

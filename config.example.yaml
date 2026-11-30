@@ -47,5 +47,35 @@ mcp:
   api_token: <generate>
   agent_username: agent
 
+# Optional daily JSON backups to S3. The standard AWS credential chain is
+# used when access keys are left empty (env vars, shared profile, IAM role).
+# When enabled, the newest S3 backup is restored before serving requests,
+# then a fresh backup is uploaded at startup and once per day.
+backup:
+  s3:
+    enabled: false
+    bucket: ""
+    # Objects are stored under this prefix:
+    # s3://BUCKET/PREFIX/devopstodo-20261129T033000Z.json
+    prefix: "devopstodo/"
+    region: us-east-1
+
+    # For MinIO, Cloudflare R2, Backblaze B2, etc.
+    endpoint_url: ""
+    path_style: false
+
+    # Optional explicit credentials. Prefer env/IAM roles when possible.
+    access_key_id: ""
+    secret_access_key: ""
+    session_token: ""
+
+    # Optional server-side encryption: "" | AES256 | aws:kms
+    server_side_encryption: ""
+    kms_key_id: ""
+
+    # Daily upload time in the configured IANA timezone.
+    daily_at: "03:30"
+    timezone: UTC
+
 ui:
   page_size: 200

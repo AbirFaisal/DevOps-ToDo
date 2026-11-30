@@ -47,6 +47,7 @@
   let toastTimer = null;
   let sessionExpired = false;
   let issuesRequestSeq = 0;
+  let pendingRestore = null;
 
   // ------------------------------------------------------------------ boot
   document.addEventListener('DOMContentLoaded', init);
@@ -66,12 +67,14 @@
       'login-view', 'login-form', 'login-username', 'login-password', 'login-error',
       'login-submit', 'login-app-name', 'topbar-wrap', 'app-name', 'user-label',
       'user-menu-btn', 'user-menu', 'menu-user', 'menu-users', 'menu-projects',
-      'tabs', 'add-project-btn', 'board-view', 'board-title', 'board-subtitle',
+      'menu-backup', 'tabs', 'add-project-btn', 'board-view', 'board-title', 'board-subtitle',
       'search-input', 'severity-filter', 'status-filter', 'new-issue-btn',
       'issues-body', 'issues-empty', 'users-view', 'users-body',
       'users-empty', 'new-user-btn', 'projects-view', 'projects-body',
       'projects-empty', 'new-project-btn', 'tokens-view', 'tokens-body',
       'tokens-empty', 'new-token-btn', 'token-note', 'modal-root', 'toast',
+      'backup-view', 'download-backup-btn', 'choose-backup-btn', 'restore-file',
+      'restore-preview', 's3-backup-card', 's3-status', 's3-run-btn',
     ];
     for (const id of ids) {
       const camel = id.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -87,6 +90,10 @@
     els.newProjectBtn.addEventListener('click', () => openProjectModal());
     els.addProjectBtn.addEventListener('click', () => openProjectModal());
     els.newTokenBtn.addEventListener('click', () => openTokenModal());
+    els.downloadBackupBtn.addEventListener('click', downloadBackup);
+    els.chooseBackupBtn.addEventListener('click', () => els.restoreFile.click());
+    els.restoreFile.addEventListener('change', handleRestoreFile);
+    els.s3RunBtn.addEventListener('click', runS3Backup);
 
     els.searchInput.addEventListener('input', () => {
       state.filters.q = els.searchInput.value;
@@ -294,10 +301,11 @@
     const admin = isAdmin();
     els.menuUsers.hidden = !admin;
     els.menuProjects.hidden = !admin;
+    els.menuBackup.hidden = !admin;
     els.addProjectBtn.hidden = !admin;
     els.newProjectBtn.hidden = !admin;
     renderTabs();
-    if (!admin && (state.view === 'users' || state.view === 'projects')) {
+    if (!admin && ['users', 'projects', 'backup'].includes(state.view)) {
       showView('board');
     }
   }
@@ -422,6 +430,7 @@
       users: els.usersView,
       projects: els.projectsView,
       tokens: els.tokensView,
+      backup: els.backupView,
     };
     if (map[view]) map[view].hidden = false;
     els.loginView.hidden = true;
@@ -429,7 +438,7 @@
   }
 
   function hideViews() {
-    for (const node of [els.loginView, els.boardView, els.usersView, els.projectsView, els.tokensView]) {
+    for (const node of [els.loginView, els.boardView, els.usersView, els.projectsView, els.tokensView, els.backupView]) {
       if (node) node.hidden = true;
     }
   }
@@ -816,6 +825,12 @@
       if (action === 'tokens') {
         await loadTokens();
         showView('tokens');
+        return;
+      }
+      if (action === 'backup') {
+        resetRestorePreview();
+        await loadS3Status();
+        showView('backup');
         return;
       }
       if (action === 'board') {
@@ -1311,6 +1326,290 @@
         toast(err.message, 'error');
       }
     });
+  }
+
+  // ---------------------------------------------------------------- backup
+  async function downloadBackup() {
+    setBusy(els.downloadBackupBtn, true);
+    try {
+      const response = await fetch('/api/admin/backup', {
+        headers: { Accept: 'application/json', Authorization: `Bearer ${state.token}` },
+      });
+      if (response.status === 401) {
+        handleExpiredSession();
+        throw new Error('Your session expired. Please sign in again.');
+      }
+      if (!response.ok) {
+        const text = await response.text();
+        let data = null;
+        try { data = JSON.parse(text); } catch (_err) { data = null; }
+        throw new Error(extractError(data, response.status));
+      }
+      const blob = await response.blob();
+      const disposition = response.headers.get('content-disposition') || '';
+      const match = /filename="?([^";]+)"?/i.exec(disposition);
+      const filename = match ? match[1] : 'devopstodo-backup.json';
+      const url = URL.createObjectURL(blob);
+      const link = el('a', { href: url, download: filename, hidden: 'hidden' });
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast('Backup downloaded', 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      setBusy(els.downloadBackupBtn, false);
+    }
+  }
+
+  async function handleRestoreFile() {
+    const file = els.restoreFile.files && els.restoreFile.files[0];
+    els.restoreFile.value = '';
+    if (!file) return;
+
+    let payload;
+    try {
+      payload = JSON.parse(await file.text());
+    } catch (_err) {
+      resetRestorePreview();
+      toast('That file is not valid JSON.', 'error');
+      return;
+    }
+
+    const tables = payload && payload.tables;
+    const shapeOk =
+      payload &&
+      payload.format === 'devopstodo.backup' &&
+      payload.version === 1 &&
+      tables &&
+      ['users', 'projects', 'issues', 'api_tokens'].every((name) => Array.isArray(tables[name]));
+    if (!shapeOk) {
+      resetRestorePreview();
+      toast('That file is not a DevOps ToDo backup (version 1).', 'error');
+      return;
+    }
+
+    pendingRestore = { filename: file.name, payload };
+    renderRestorePreview(file.name, payload);
+  }
+
+  function renderRestorePreview(filename, payload) {
+    const tables = payload.tables;
+    els.restorePreview.textContent = '';
+    els.restorePreview.hidden = false;
+
+    const restore = el('button', {
+      type: 'button',
+      class: 'btn btn-danger',
+      text: 'Restore from this file…',
+    });
+    restore.addEventListener('click', openRestoreModal);
+
+    els.restorePreview.append(
+      el('div', { class: 'restore-file', text: filename }),
+      el('div', {
+        class: 'restore-meta',
+        text:
+          `Exported ${formatDate(payload.exported_at)} · ` +
+          `${tables.users.length} users · ${tables.projects.length} projects · ` +
+          `${tables.issues.length} issues · ${tables.api_tokens.length} tokens`,
+      }),
+      el('p', { class: 'backup-warning', text: 'Restoring replaces all current data. Download a backup first.' }),
+      restore
+    );
+  }
+
+  function resetRestorePreview() {
+    pendingRestore = null;
+    if (!els.restorePreview) return;
+    els.restorePreview.textContent = '';
+    els.restorePreview.hidden = true;
+  }
+
+  function openRestoreModal() {
+    if (!pendingRestore) return;
+    const { filename, payload } = pendingRestore;
+    const tables = payload.tables;
+
+    const modal = createModal('Restore backup', { wide: true });
+    const input = el('input', {
+      autocomplete: 'off',
+      autocapitalize: 'characters',
+      placeholder: 'RESTORE',
+      'aria-label': 'Type RESTORE to confirm',
+    });
+    const error = el('p', { class: 'form-error', hidden: 'hidden' });
+
+    modal.body.append(
+      el('div', { class: 'modal-meta' }, el('span', { text: filename })),
+      el('p', {
+        class: 'backup-warning',
+        text: 'This replaces every user, API token, project and issue in the database.',
+      }),
+      el('p', {
+        class: 'muted',
+        text:
+          `Exported ${formatDate(payload.exported_at)}. ` +
+          `${tables.users.length} users, ${tables.projects.length} projects, ` +
+          `${tables.issues.length} issues and ${tables.api_tokens.length} API tokens will be restored.`,
+      }),
+      el('p', { class: 'muted', text: 'You will be signed out after the restore completes.' }),
+      el(
+        'label',
+        { class: 'field' },
+        el('span', { text: 'Type RESTORE to confirm' }),
+        input
+      ),
+      error
+    );
+
+    const cancel = el('button', { type: 'button', class: 'btn', text: 'Cancel' });
+    cancel.addEventListener('click', modal.close);
+    const confirm = el('button', {
+      type: 'button',
+      class: 'btn btn-danger',
+      text: 'Restore backup',
+      disabled: 'disabled',
+    });
+    modal.footer.append(cancel, confirm);
+
+    input.addEventListener('input', () => {
+      confirm.disabled = input.value.trim() !== 'RESTORE';
+    });
+
+    const submit = async () => {
+      if (input.value.trim() !== 'RESTORE') return;
+      setBusy(confirm, true);
+      error.hidden = true;
+      try {
+        const result = await api('/api/admin/restore', { method: 'POST', body: payload });
+        modal.close();
+        resetRestorePreview();
+        logout(false);
+        setLoginError(
+          `Restored ${result.counts.projects} projects and ${result.counts.issues} issues. ` +
+            'Sign in again to continue.'
+        );
+        toast('Backup restored', 'success');
+      } catch (err) {
+        setBusy(confirm, false);
+        showFormError(error, err.message);
+      }
+    };
+    confirm.addEventListener('click', submit);
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        submit();
+      }
+    });
+    input.focus();
+  }
+
+  // -------------------------------------------------------------- s3 backup
+  async function loadS3Status() {
+    if (!els.s3Status) return;
+    try {
+      const status = await api('/api/admin/backup/s3');
+      renderS3Status(status);
+    } catch (err) {
+      els.s3BackupCard.hidden = false;
+      els.s3RunBtn.hidden = true;
+      els.s3Status.textContent = '';
+      els.s3Status.append(el('p', { class: 'form-error', text: err.message }));
+    }
+  }
+
+  function s3Row(label, value, extraClass) {
+    return el(
+      'div',
+      { class: 's3-row' },
+      el('span', { class: 's3-label', text: label }),
+      el('span', {
+        class: 's3-value' + (extraClass ? ` ${extraClass}` : ''),
+        text: value || '—',
+      })
+    );
+  }
+
+  function renderS3Status(status) {
+    els.s3BackupCard.hidden = false;
+    els.s3Status.textContent = '';
+
+    if (!status || !status.enabled) {
+      els.s3RunBtn.hidden = true;
+      els.s3Status.append(
+        el('p', {
+          class: 'muted',
+          text: 'S3 backups are disabled in config.yaml.',
+        })
+      );
+      return;
+    }
+
+    const prefix = status.prefix || '';
+    const location = `s3://${status.bucket}/${prefix}`;
+    const counts = status.last_restore_counts;
+    const countText = counts
+      ? `${counts.users} users · ${counts.projects} projects · ${counts.issues} issues · ${counts.api_tokens} tokens`
+      : '';
+
+    els.s3Status.append(
+      s3Row('Bucket', location),
+      s3Row('Schedule', `${status.daily_at} ${status.timezone}`),
+      s3Row('Next upload', status.next_run_at ? formatDate(status.next_run_at) : ''),
+      s3Row(
+        'Last upload',
+        status.running
+          ? 'Upload in progress…'
+          : status.last_success_at
+            ? `${formatDate(status.last_success_at)} — ${status.last_key || ''}`
+            : status.last_error
+              ? status.last_error
+              : 'Not attempted since server start',
+        status.last_error && !status.running ? 's3-error' : ''
+      )
+    );
+
+    els.s3Status.append(
+      el('p', {
+        class: 'backup-warning',
+        text: 'Every server restart replaces the database with the newest S3 backup before serving requests.',
+      })
+    );
+
+    const restoreValue = status.last_restore_error
+      ? status.last_restore_error
+      : status.last_restore_at
+        ? `${formatDate(status.last_restore_at)} — ${status.last_restore_key || ''}${countText ? ` (${countText})` : ''}`
+        : status.last_restore_note ||
+          (status.last_restore_attempt_at ? 'Attempt failed' : 'Not attempted since server start');
+    els.s3Status.append(
+      s3Row('Startup restore', 'On'),
+      s3Row(
+        'Last restore',
+        restoreValue,
+        status.last_restore_error ? 's3-error' : ''
+      )
+    );
+
+    els.s3RunBtn.hidden = false;
+    els.s3RunBtn.disabled = Boolean(status.running);
+  }
+
+  async function runS3Backup() {
+    setBusy(els.s3RunBtn, true);
+    try {
+      const result = await api('/api/admin/backup/s3/run', { method: 'POST' });
+      toast(`Uploaded ${result.key}`, 'success');
+      await loadS3Status();
+    } catch (err) {
+      toast(err.message, 'error');
+      await loadS3Status().catch(() => {});
+    } finally {
+      setBusy(els.s3RunBtn, false);
+    }
   }
 
   // ----------------------------------------------------------------- modal

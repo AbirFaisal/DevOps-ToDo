@@ -195,6 +195,7 @@ def main():
             page.wait_for_selector("#topbar-wrap:not([hidden])")
             assert page.locator("#menu-users").is_hidden()
             assert page.locator("#menu-projects").is_hidden()
+            assert page.locator("#menu-backup").is_hidden()
             page.wait_for_selector("#board-title:has-text('Infrastructure')")
             assert "2 issues" in page.inner_text("#board-subtitle")
 
@@ -204,6 +205,58 @@ def main():
             page.fill(".modal input[name=finding]", "Bob found the cache stampede")
             page.click(".modal-foot button:has-text('Create issue')")
             page.wait_for_selector("text=INFRA-3")
+
+            # Admin backup download and restore.
+            page.click("#user-menu-btn")
+            page.click("#user-menu button[data-action='logout']")
+            page.wait_for_selector("#login-view:not([hidden])")
+            page.fill("#login-username", settings.admin_username)
+            page.fill("#login-password", settings.admin_password)
+            page.click("#login-submit")
+            page.wait_for_selector("#topbar-wrap:not([hidden])")
+            page.wait_for_selector("#board-title:has-text('Infrastructure')")
+
+            page.click("#user-menu-btn")
+            page.click("#user-menu button[data-action='backup']")
+            page.wait_for_selector("#backup-view:not([hidden])")
+            with page.expect_download() as download_info:
+                page.click("#download-backup-btn")
+            download = download_info.value
+            backup_path = shots / "backup.json"
+            download.save_as(str(backup_path))
+            assert backup_path.exists() and backup_path.stat().st_size > 0
+
+            # Change data after the snapshot.
+            page.click("#tabs .tab:has-text('Infrastructure')")
+            page.wait_for_selector("#board-title:has-text('Infrastructure')")
+            page.click("#new-issue-btn")
+            page.wait_for_selector(".modal")
+            page.fill(".modal input[name=finding]", "Created after the backup")
+            page.click(".modal-foot button:has-text('Create issue')")
+            page.wait_for_selector("text=INFRA-4")
+
+            # Restore the snapshot.
+            page.click("#user-menu-btn")
+            page.click("#user-menu button[data-action='backup']")
+            page.wait_for_selector("#backup-view:not([hidden])")
+            page.set_input_files("#restore-file", str(backup_path))
+            page.wait_for_selector("#restore-preview:not([hidden])")
+            assert "3 issues" in page.inner_text("#restore-preview")
+            page.click("#restore-preview button:has-text('Restore from this file')")
+            page.wait_for_selector(".modal")
+            page.fill(".modal input[aria-label='Type RESTORE to confirm']", "RESTORE")
+            page.click(".modal-foot button:has-text('Restore backup')")
+            page.wait_for_selector("#login-view:not([hidden])")
+            assert "Sign in again" in page.inner_text("#login-error")
+
+            # Restored data replaced the post-backup issue.
+            page.fill("#login-username", settings.admin_username)
+            page.fill("#login-password", settings.admin_password)
+            page.click("#login-submit")
+            page.wait_for_selector("#topbar-wrap:not([hidden])")
+            page.wait_for_selector("#board-title:has-text('Infrastructure')")
+            assert page.locator("#issues-body tr").count() == 3
+            assert "Created after the backup" not in page.inner_text("#issues-body")
 
             # Mobile layout screenshot.
             page.set_viewport_size({"width": 390, "height": 844})

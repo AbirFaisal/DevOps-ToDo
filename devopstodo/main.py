@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -17,7 +17,8 @@ from .config import Settings, ensure_config, load_settings
 from .db import init_db
 from .errors import AppError
 from .mcp_server import MCPTokenMiddleware, build_mcp
-from .routers import auth, issues, meta, projects, tokens, users
+from .routers import auth, backup, issues, meta, projects, tokens, users
+from .s3_backup import S3BackupRunner
 
 logger = logging.getLogger("devopstodo")
 
@@ -51,7 +52,10 @@ class SecurityHeadersMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
-def create_app(settings: Optional[Settings] = None) -> FastAPI:
+def create_app(
+    settings: Optional[Settings] = None,
+    s3_client_factory: Optional[Callable[[], object]] = None,
+) -> FastAPI:
     if settings is None:
         settings = load_settings(ensure_config())
 
@@ -59,14 +63,28 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     services.ensure_builtin_users(settings)
 
     mcp_server = build_mcp(settings) if settings.mcp_enabled else None
+    s3_runner = (
+        S3BackupRunner(settings, client_factory=s3_client_factory)
+        if settings.backup_s3.enabled
+        else None
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        if mcp_server is not None:
-            async with mcp_server.session_manager.run():
+        if s3_runner is not None:
+            await s3_runner.restore_on_startup()
+            # S3 being enabled means "back up on start" as well as daily.
+            await s3_runner.run_once()
+            s3_runner.start()
+        try:
+            if mcp_server is not None:
+                async with mcp_server.session_manager.run():
+                    yield
+            else:
                 yield
-        else:
-            yield
+        finally:
+            if s3_runner is not None:
+                await s3_runner.stop()
 
     app = FastAPI(
         title=settings.app_name,
@@ -78,6 +96,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.login_limiter = auth.LoginRateLimiter()
+    app.state.s3_backup = s3_runner
     app.add_middleware(SecurityHeadersMiddleware)
 
     @app.exception_handler(AppError)
@@ -90,6 +109,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     app.include_router(issues.router)
     app.include_router(users.router)
     app.include_router(tokens.router)
+    app.include_router(backup.router)
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 

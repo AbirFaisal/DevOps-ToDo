@@ -145,79 +145,84 @@ def list_users(settings) -> List[Dict[str, Any]]:
         return [public_user(settings, row) for row in rows]
 
 
-def ensure_builtin_users(settings) -> None:
-    """Create/sync the configured admin and the MCP agent account."""
-    now = utcnow()
-    with write_connection(settings) as conn:
-        row = conn.execute(
-            "SELECT * FROM users WHERE username = ?", (settings.admin_username,)
+def sync_builtin_users(conn, settings, now: Optional[str] = None) -> None:
+    """Create/sync the configured admin and MCP agent on an open connection."""
+    now = now or utcnow()
+    row = conn.execute(
+        "SELECT * FROM users WHERE username = ?", (settings.admin_username,)
+    ).fetchone()
+    if row is None:
+        password_hash = hash_password(settings.admin_password)
+        conn.execute(
+            """INSERT INTO users (username, password_hash, display_name, role, is_active, created_at, updated_at)
+               VALUES (?, ?, ?, 'admin', 1, ?, ?)""",
+            (
+                settings.admin_username,
+                password_hash,
+                settings.admin_display_name,
+                now,
+                now,
+            ),
+        )
+    else:
+        password_changed = not verify_password(
+            row["password_hash"], settings.admin_password
+        )
+        meta_changed = (
+            row["display_name"] != settings.admin_display_name
+            or row["role"] != "admin"
+            or not row["is_active"]
+        )
+        if password_changed:
+            conn.execute(
+                """UPDATE users
+                   SET password_hash = ?, display_name = ?, role = 'admin',
+                       is_active = 1, token_version = token_version + 1, updated_at = ?
+                   WHERE id = ?""",
+                (
+                    hash_password(settings.admin_password),
+                    settings.admin_display_name,
+                    now,
+                    row["id"],
+                ),
+            )
+        elif meta_changed:
+            conn.execute(
+                """UPDATE users
+                   SET display_name = ?, role = 'admin', is_active = 1, updated_at = ?
+                   WHERE id = ?""",
+                (settings.admin_display_name, now, row["id"]),
+            )
+
+    if settings.mcp_enabled and settings.mcp_agent_username.casefold() != settings.admin_username.casefold():
+        agent = conn.execute(
+            "SELECT * FROM users WHERE username = ?", (settings.mcp_agent_username,)
         ).fetchone()
-        if row is None:
-            password_hash = hash_password(settings.admin_password)
+        if agent is None:
             conn.execute(
                 """INSERT INTO users (username, password_hash, display_name, role, is_active, created_at, updated_at)
-                   VALUES (?, ?, ?, 'admin', 1, ?, ?)""",
+                   VALUES (?, ?, ?, 'user', 1, ?, ?)""",
                 (
-                    settings.admin_username,
-                    password_hash,
-                    settings.admin_display_name,
+                    settings.mcp_agent_username,
+                    hash_password(secrets.token_urlsafe(32)),
+                    "Agent",
                     now,
                     now,
                 ),
             )
-        else:
-            password_changed = not verify_password(
-                row["password_hash"], settings.admin_password
+        elif agent["role"] != "user" or not agent["is_active"]:
+            # The account backing the shared MCP token is config-managed:
+            # keep it usable and non-admin like the startup admin sync.
+            conn.execute(
+                "UPDATE users SET role = 'user', is_active = 1, updated_at = ? WHERE id = ?",
+                (now, agent["id"]),
             )
-            meta_changed = (
-                row["display_name"] != settings.admin_display_name
-                or row["role"] != "admin"
-                or not row["is_active"]
-            )
-            if password_changed:
-                conn.execute(
-                    """UPDATE users
-                       SET password_hash = ?, display_name = ?, role = 'admin',
-                           is_active = 1, token_version = token_version + 1, updated_at = ?
-                       WHERE id = ?""",
-                    (
-                        hash_password(settings.admin_password),
-                        settings.admin_display_name,
-                        now,
-                        row["id"],
-                    ),
-                )
-            elif meta_changed:
-                conn.execute(
-                    """UPDATE users
-                       SET display_name = ?, role = 'admin', is_active = 1, updated_at = ?
-                       WHERE id = ?""",
-                    (settings.admin_display_name, now, row["id"]),
-                )
 
-        if settings.mcp_enabled and settings.mcp_agent_username.casefold() != settings.admin_username.casefold():
-            agent = conn.execute(
-                "SELECT * FROM users WHERE username = ?", (settings.mcp_agent_username,)
-            ).fetchone()
-            if agent is None:
-                conn.execute(
-                    """INSERT INTO users (username, password_hash, display_name, role, is_active, created_at, updated_at)
-                       VALUES (?, ?, ?, 'user', 1, ?, ?)""",
-                    (
-                        settings.mcp_agent_username,
-                        hash_password(secrets.token_urlsafe(32)),
-                        "Agent",
-                        now,
-                        now,
-                    ),
-                )
-            elif agent["role"] != "user" or not agent["is_active"]:
-                # The account backing the shared MCP token is config-managed:
-                # keep it usable and non-admin like the startup admin sync.
-                conn.execute(
-                    "UPDATE users SET role = 'user', is_active = 1, updated_at = ? WHERE id = ?",
-                    (now, agent["id"]),
-                )
+
+def ensure_builtin_users(settings) -> None:
+    """Create/sync the configured admin and the MCP agent account."""
+    with write_connection(settings) as conn:
+        sync_builtin_users(conn, settings)
 
 
 def authenticate_login(

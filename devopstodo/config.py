@@ -6,8 +6,12 @@ import os
 import re
 import secrets
 import string
+from dataclasses import dataclass
+from datetime import time as clock_time
 from pathlib import Path
 from typing import Any, Dict, Optional
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
@@ -141,6 +145,145 @@ def _enum_list(value: Any, name: str) -> list:
     return cleaned
 
 
+def _bool(value: Any, name: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("true", "yes", "1"):
+            return True
+        if lowered in ("false", "no", "0"):
+            return False
+    raise ConfigError(f"config.yaml: {name} must be true or false")
+
+
+_S3_DAILY_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+_S3_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+_S3_IP_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
+_S3_SSE_VALUES = ("", "AES256", "aws:kms")
+
+
+@dataclass(frozen=True)
+class S3BackupSettings:
+    """Validated backup.s3 configuration."""
+
+    enabled: bool = False
+    bucket: str = ""
+    prefix: str = ""
+    region: str = "us-east-1"
+    endpoint_url: str = ""
+    path_style: bool = False
+    access_key_id: str = ""
+    secret_access_key: str = ""
+    session_token: str = ""
+    server_side_encryption: str = ""
+    kms_key_id: str = ""
+    daily_at: str = "03:30"
+    daily_time: clock_time = clock_time(3, 30)
+    timezone: str = "UTC"
+
+
+def _load_s3_settings(cfg: Dict[str, Any]) -> S3BackupSettings:
+    enabled = _bool(cfg.get("enabled", False), "backup.s3.enabled")
+    if not enabled:
+        return S3BackupSettings()
+
+    bucket = _string(cfg.get("bucket"), "backup.s3.bucket")
+    if (
+        not _S3_BUCKET_RE.match(bucket)
+        or ".." in bucket
+        or _S3_IP_RE.match(bucket)
+    ):
+        raise ConfigError(
+            "config.yaml: backup.s3.bucket must be a valid S3 bucket name "
+            "(3-63 lowercase letters, numbers, dots or hyphens; starts and ends "
+            "with a letter or number)"
+        )
+
+    raw_prefix = str(cfg.get("prefix", "") or "").strip().replace("\\", "/")
+    prefix = raw_prefix.lstrip("/")
+    while "//" in prefix:
+        prefix = prefix.replace("//", "/")
+    if any(character in prefix for character in "\r\n\t"):
+        raise ConfigError("config.yaml: backup.s3.prefix contains invalid characters")
+    if len(prefix) > 512:
+        raise ConfigError("config.yaml: backup.s3.prefix is too long")
+    if prefix and not prefix.endswith("/"):
+        prefix += "/"
+
+    region = _string(cfg.get("region", "us-east-1"), "backup.s3.region")
+
+    endpoint_url = str(cfg.get("endpoint_url", "") or "").strip()
+    if endpoint_url:
+        parsed = urlparse(endpoint_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ConfigError(
+                "config.yaml: backup.s3.endpoint_url must be an http(s) URL"
+            )
+
+    daily_at = str(cfg.get("daily_at", "03:30") or "03:30").strip()
+    match = _S3_DAILY_RE.match(daily_at)
+    if not match:
+        raise ConfigError(
+            "config.yaml: backup.s3.daily_at must be a 24-hour HH:MM time"
+        )
+    daily_time = clock_time(int(match.group(1)), int(match.group(2)))
+
+    timezone_name = str(cfg.get("timezone", "UTC") or "UTC").strip()
+    try:
+        ZoneInfo(timezone_name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ConfigError(
+            f"config.yaml: backup.s3.timezone '{timezone_name}' is not a known IANA timezone"
+        ) from exc
+
+    access_key_id = str(cfg.get("access_key_id", "") or "").strip()
+    secret_access_key = str(cfg.get("secret_access_key", "") or "").strip()
+    session_token = str(cfg.get("session_token", "") or "").strip()
+    if bool(access_key_id) != bool(secret_access_key):
+        raise ConfigError(
+            "config.yaml: backup.s3.access_key_id and secret_access_key must be set together"
+        )
+    if session_token and not access_key_id:
+        raise ConfigError(
+            "config.yaml: backup.s3.session_token requires access_key_id and secret_access_key"
+        )
+
+    server_side_encryption = str(
+        cfg.get("server_side_encryption", "") or ""
+    ).strip()
+    if server_side_encryption.lower() == "aws:kms":
+        server_side_encryption = "aws:kms"
+    elif server_side_encryption:
+        server_side_encryption = server_side_encryption.upper()
+    if server_side_encryption not in _S3_SSE_VALUES:
+        raise ConfigError(
+            "config.yaml: backup.s3.server_side_encryption must be empty, AES256 or aws:kms"
+        )
+    kms_key_id = str(cfg.get("kms_key_id", "") or "").strip()
+    if kms_key_id and server_side_encryption != "aws:kms":
+        raise ConfigError(
+            "config.yaml: backup.s3.kms_key_id requires server_side_encryption: aws:kms"
+        )
+
+    return S3BackupSettings(
+        enabled=True,
+        bucket=bucket,
+        prefix=prefix,
+        region=region,
+        endpoint_url=endpoint_url,
+        path_style=_bool(cfg.get("path_style", False), "backup.s3.path_style"),
+        access_key_id=access_key_id,
+        secret_access_key=secret_access_key,
+        session_token=session_token,
+        server_side_encryption=server_side_encryption,
+        kms_key_id=kms_key_id,
+        daily_at=daily_at,
+        daily_time=daily_time,
+        timezone=timezone_name,
+    )
+
+
 class Settings:
     """Validated application settings backed by config.yaml."""
 
@@ -220,6 +363,9 @@ class Settings:
         ui = _mapping(data, "ui")
         page_size = _int(ui.get("page_size", 200), "ui.page_size")
         self.page_size = max(1, min(page_size, 2000))
+
+        backup_cfg = _mapping(data, "backup")
+        self.backup_s3 = _load_s3_settings(_mapping(backup_cfg, "s3"))
 
     def _resolve(self, value: str) -> str:
         path = Path(str(value)).expanduser()

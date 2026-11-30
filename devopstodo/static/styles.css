@@ -333,6 +333,41 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 .badge-inactive { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
 .badge-config { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
 
+/* ----------------------------------------------------------------- backup */
+.backup-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px; align-items: start;
+}
+.backup-card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: var(--shadow); padding: 18px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.backup-card h2 { font-size: 1rem; line-height: 1.3; }
+.backup-card .muted { font-size: 13.5px; }
+.backup-card .btn { align-self: flex-start; }
+.backup-warning {
+  background: var(--danger-soft); color: var(--danger); border-radius: 8px;
+  padding: 9px 11px; font-size: 13px;
+}
+.restore-preview {
+  display: flex; flex-direction: column; gap: 9px;
+  border: 1px solid var(--border); border-radius: 9px;
+  background: var(--stripe); padding: 12px;
+}
+.restore-file {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px; overflow-wrap: anywhere;
+}
+.restore-meta { font-size: 12.5px; color: var(--muted); }
+
+.backup-s3 { margin-top: 16px; }
+.s3-status { display: flex; flex-direction: column; gap: 7px; font-size: 13.5px; }
+.s3-row { display: flex; gap: 10px; flex-wrap: wrap; }
+.s3-label { min-width: 130px; color: var(--muted); }
+.s3-value { flex: 1; min-width: 220px; overflow-wrap: anywhere; }
+.s3-error { color: var(--danger); }
+
 /* ------------------------------------------------------------------ toast */
 .toast {
   position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);

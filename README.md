@@ -22,6 +22,10 @@ file and update issues directly.
 - **Single config file** — secrets, admin credentials, database path, severities/statuses
   and page size live in `config.yaml`.
 - **SQLite** — WAL mode, no external services, easy backups.
+- **Admin JSON backups** — download the whole database as JSON and restore it atomically
+  from the account menu.
+- **Scheduled S3 backups** — optional daily uploads to S3 (or an S3-compatible store);
+  enabling it also restores the newest snapshot on every startup.
 
 ## Quick start
 
@@ -75,6 +79,7 @@ paths resolve against the directory containing the config file.
 | `mcp.path` | Mount path (default `/mcp`). |
 | `mcp.api_token` | Shared bearer token for agents; attributed to `agent_username`. |
 | `mcp.agent_username` | Account that owns the shared token (created automatically). |
+| `backup.s3.*` | Optional daily S3 backups and startup restore; see below. |
 | `ui.page_size` | Maximum issues loaded per project (default 200, max 2000). |
 
 The severity/status lists drive both the chips and the API validation. Changing them
@@ -90,6 +95,7 @@ does not rewrite existing issues; old values still render until edited.
 | Create/edit/deactivate/delete users | ✓ | |
 | Manage personal API tokens | ✓ | ✓ |
 | Manage other users' API tokens | ✓ | |
+| Download or restore database backups | ✓ | |
 
 The configured admin and the config-managed MCP `agent` account are protected: they
 cannot be deleted or deactivated, and their roles are fixed. Admin passwords for the
@@ -157,8 +163,130 @@ token as a bearer token.
 | `/api/users/{id}` | PATCH, DELETE | Admin-only |
 | `/api/tokens` | GET, POST | Own tokens; admins may pass `user_id` |
 | `/api/tokens/{id}` | DELETE | Owner or admin |
+| `/api/admin/backup` | GET | Admin-only JSON download of all tables |
+| `/api/admin/restore` | POST | Admin-only replace-all restore from a backup document |
+| `/api/admin/backup/s3` | GET | Admin-only S3 backup status |
+| `/api/admin/backup/s3/run` | POST | Admin-only upload a backup to S3 now |
 
 Issue responses include `ref`, `project_key`, `created_by_name` and `updated_by_name`.
+
+## Backup and restore
+
+Admins can download and restore backups from *Account menu → Backup & restore*. The JSON
+file is a complete snapshot: users (with password hashes), API tokens (with token
+hashes), projects and issues. No plaintext passwords or token values are included, but
+the hashes are sensitive — store backups like the database itself.
+
+```json
+{
+  "format": "devopstodo.backup",
+  "version": 1,
+  "exported_at": "2026-11-29T11:30:00Z",
+  "app": { "name": "DevOps ToDo" },
+  "tables": {
+    "users": [],
+    "projects": [],
+    "issues": [],
+    "api_tokens": []
+  }
+}
+```
+
+Rows keep their original numeric IDs and timestamps, so project keys, issue references,
+authorship and token attribution survive a round trip. `next_seq` is bumped if needed so
+new issues never reuse a restored reference.
+
+Restore is **replace-all**: the entire users, API tokens, projects and issues tables are
+replaced inside one transaction. The whole document is validated first — format,
+version, required arrays, unique IDs/usernames/project keys, valid hashes, foreign-key
+references and field limits. If anything is invalid, or any insert fails, the
+transaction rolls back and the current data is untouched. After a successful restore the
+configured admin and MCP agent accounts are re-applied from `config.yaml`, the JWT
+signing secret and shared MCP token stay unchanged, and everyone is signed out.
+
+`POST /api/admin/restore` accepts the JSON document as the request body and is limited
+to 50 MB:
+
+```bash
+curl -X POST http://localhost:8000/api/admin/restore \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  --data-binary @devopstodo-backup-20261129T113000Z.json
+```
+
+There is no automatic pre-restore snapshot, so download a backup before restoring one.
+Credentials and API tokens created after the backup stop working, while the ones in the
+backup become valid again.
+
+## Scheduled S3 backups
+
+Set `backup.s3.enabled: true` and fill in `bucket` to restore the newest backup at
+startup, then upload a fresh JSON backup at startup and once per day. Uploaded files use
+the same format as a manual download, so they can also be restored through the UI.
+
+| Key | Purpose |
+| --- | --- |
+| `backup.s3.enabled` | Turn S3 backups on; also enables startup restore. |
+| `backup.s3.bucket`, `region` | Destination bucket and region. |
+| `backup.s3.prefix` | Key prefix; normalized to end with `/`. |
+| `backup.s3.endpoint_url`, `path_style` | S3-compatible services such as MinIO, R2 or B2. |
+| `backup.s3.access_key_id` / `secret_access_key` / `session_token` | Optional explicit credentials; otherwise the standard AWS chain (environment, shared profile, IAM role) is used. |
+| `backup.s3.server_side_encryption`, `kms_key_id` | `AES256` or `aws:kms`. |
+| `backup.s3.daily_at`, `timezone` | Daily upload time and IANA timezone. |
+
+Objects are named `devopstodo-YYYYMMDDTHHMMSSZ.json` under the prefix, so keys sort by
+time. The first upload runs during startup before requests are served, then the scheduler
+continues inside the server process; a failed upload is logged and the next daily run
+proceeds normally. Run a single process, or use the CLI from cron/systemd instead:
+
+```bash
+python -m devopstodo.s3_backup --once
+```
+
+### Startup restore
+
+Enabling S3 also enables startup restore: the app lists the prefix, picks the newest
+timestamped object, downloads it (50 MB cap), validates it with the same rules as a manual
+restore, and replaces the tables before any request is served. Every restart therefore
+rolls the database back to the newest snapshot: changes made since that upload are lost.
+S3 is effectively the source of truth. Disable `backup.s3.enabled` if you only want local
+data and no automatic restore.
+
+A failed download, an invalid document or an empty prefix is logged and the app continues
+with the local database, then uploads a fresh startup snapshot as usual. Only the newest
+object is used; there is no fallback to older snapshots. Recover manually by downloading
+another backup from S3 and uploading it under *Backup & restore*.
+
+### IAM
+
+A minimum policy for `s3://BUCKET/PREFIX/`:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket"],
+      "Resource": "arn:aws:s3:::BUCKET",
+      "Condition": { "StringLike": { "s3:prefix": ["PREFIX*"] } }
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject"],
+      "Resource": "arn:aws:s3:::BUCKET/PREFIX*"
+    }
+  ]
+}
+```
+
+Add `kms:Decrypt` and `kms:GenerateDataKey` on the key when using SSE-KMS. No
+`s3:DeleteObject` is needed: add a bucket lifecycle rule to expire old backups (for
+example, keep 30 days).
+
+The *Backup & restore* page shows the bucket, schedule, next run, startup-restore setting
+and the last upload/restore result, with a **Back up now** button. Status is per process
+and resets on restart.
 
 ## Development
 
@@ -177,10 +305,15 @@ python scripts/mcp_smoke.py
 pip install playwright
 playwright install chromium
 python scripts/ui_smoke.py
+
+# Real S3 upload and startup restore (uses the standard AWS credential chain)
+python scripts/s3_smoke.py --bucket my-devopstodo-backups --prefix smoke/run-1/
 ```
 
-The UI smoke script drives project/issue/user/token CRUD in Chromium and fails on any JS
-console error.
+The UI smoke script drives project/issue/user/token CRUD, a backup download and a full
+restore in Chromium, and fails on any JS console error. The S3 smoke script uses a unique
+prefix, verifies the uploaded document, restores it into a fresh database and checks the
+failure paths; it never prints credentials.
 
 ## Deployment notes
 
@@ -191,6 +324,12 @@ console error.
   users (`chmod 600`).
 - Back up `devopstodo.db` (and its `-wal` file, or checkpoint first). SQLite WAL mode is
   enabled; all timestamps are stored in UTC and rendered in the browser's local time.
+  Admins can also download a JSON snapshot from the UI to keep an off-host copy, and an
+  S3 bucket can hold automatic daily snapshots.
+- S3 backups include password and token hashes. Encrypt the bucket (SSE-S3 or SSE-KMS),
+  restrict access with the policy above, and expire old objects with a lifecycle rule.
+- When S3 backups are enabled, do not run multiple instances against the same prefix:
+  each one restores and then overwrites the others with its own snapshot.
 - Issue bodies are rendered with `textContent`; a strict CSP blocks inline scripts
   (`script-src 'self'`), alongside `nosniff`/`DENY` frame headers.
 - JWT sessions live in `localStorage`; API tokens are hashed at rest.
@@ -205,9 +344,13 @@ devopstodo/
   db.py                    # schema, connections, timestamps
   security.py              # password hashing, JWTs, API tokens
   services.py              # shared business logic (REST + MCP)
+  backup.py                # JSON export, validation and transactional restore
+  s3_backup.py             # daily S3 uploads, startup restore, CLI
   mcp_server.py            # MCP tools, token middleware
-  routers/                 # auth, meta, projects, issues, users, tokens
+  routers/                 # auth, meta, projects, issues, users, tokens, backup
   static/                  # index.html, styles.css, app.js
 tests/test_api.py          # API, permissions, config and MCP tool tests
+tests/test_backup.py       # backup format, restore round trip and validation tests
+tests/test_s3_backup.py    # S3 schedule, upload, startup restore and status tests
 scripts/                   # optional end-to-end smoke checks
 ```
