@@ -113,6 +113,16 @@ def main():
             page.wait_for_selector("text=INFRA-1")
             row = page.locator("#issues-body tr").first
             assert "Disk almost full on db-1" in row.inner_text()
+            chips = row.locator(".ldoc-chip").evaluate_all(
+                """els => els.map(el => {
+                    const s = getComputedStyle(el);
+                    return { width: s.borderTopWidth, color: s.color, border: s.borderTopColor };
+                })"""
+            )
+            assert len(chips) == 2
+            for chip in chips:
+                assert chip["width"] == "1px", chip
+                assert chip["border"] == chip["color"], chip
 
             # Inline severity chip change.
             row.locator(".ldoc-chip").first.click()
