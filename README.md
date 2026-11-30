@@ -9,8 +9,9 @@ file and update issues directly.
 ## Features
 
 - **Project tabs** — each project has its own issue table; admins manage projects.
-- **Full issue CRUD** — create and edit in a modal, delete with confirmation, and change
-  severity/status inline with the same chip dropdowns as the reference design.
+- **Full issue CRUD** — create in a modal, edit Finding and Details inline by clicking the
+  cell, delete with confirmation, and change severity/status inline with the same chip
+  dropdowns as the reference design. The pencil opens the full editor.
 - **Fields match `example.html`** — Severity, ID (`INFRA-12`), Finding, Details, and Status.
 - **Multi-user auth** — username/password login, JWT bearer sessions, PBKDF2 password
   hashing, login throttling.

@@ -543,18 +543,8 @@
     const idCell = el('td');
     idCell.append(el('span', { class: 'issue-id', text: issue.ref }));
 
-    const findingCell = el('td');
-    const findingButton = el('button', {
-      type: 'button',
-      class: 'issue-link',
-      text: issue.finding,
-      title: issue.finding,
-    });
-    findingButton.addEventListener('click', () => openIssueModal(issue));
-    findingCell.append(findingButton);
-
-    const reproCell = el('td', { class: 'col-repro' });
-    reproCell.append(el('span', { class: 'repro-text details-text', text: issue.repro || '—' }));
+    const findingCell = editableTextCell(issue, 'finding');
+    const reproCell = editableTextCell(issue, 'repro');
 
     const statusCell = el('td');
     statusCell.append(makeChip(issue, 'status'));
@@ -570,6 +560,146 @@
 
     tr.append(severityCell, idCell, findingCell, reproCell, statusCell, actionsCell);
     return tr;
+  }
+
+  // ------------------------------------------------------ inline cell edit
+  const TEXT_CELLS = {
+    finding: {
+      label: 'finding',
+      className: 'cell-edit finding-text',
+      maxlength: 300,
+      multiline: false,
+      empty: '—',
+    },
+    repro: {
+      label: 'details',
+      className: 'cell-edit repro-text details-text',
+      maxlength: 1000,
+      multiline: true,
+      empty: '—',
+    },
+  };
+
+  function editableTextCell(issue, field) {
+    const config = TEXT_CELLS[field];
+    const cell = el('td', field === 'repro' ? { class: 'col-repro' } : {});
+    const value = String(issue[field] || '');
+    const display = el('button', {
+      type: 'button',
+      class: config.className + (value ? '' : ' is-empty'),
+      text: value || config.empty,
+      title: value,
+      'aria-label': `Edit ${config.label} for ${issue.ref}`,
+    });
+    display.addEventListener('click', () => startCellEdit(cell, display, issue, field, config));
+    cell.append(display);
+    return cell;
+  }
+
+  function detailsRows(text) {
+    return Math.min(6, Math.max(2, String(text || '').split('\n').length));
+  }
+
+  function autosizeDetails(editor) {
+    if (editor.tagName !== 'TEXTAREA') return;
+    editor.style.height = 'auto';
+    editor.style.height = `${Math.min(editor.scrollHeight + 2, 240)}px`;
+  }
+
+  function startCellEdit(cell, display, issue, field, config) {
+    if (cell.dataset.editing === 'true') return;
+    const original = String(issue[field] || '');
+    const editor = el(config.multiline ? 'textarea' : 'input', {
+      class: 'cell-editor',
+      maxlength: String(config.maxlength),
+      'aria-label': `${config.label} for ${issue.ref}`,
+    });
+    if (config.multiline) editor.setAttribute('rows', String(detailsRows(original)));
+    editor.value = original;
+    if (!config.multiline) editor.classList.add('finding-text');
+
+    display.hidden = true;
+    cell.dataset.editing = 'true';
+    cell.append(editor);
+    autosizeDetails(editor);
+    editor.focus();
+    editor.select();
+
+    let closed = false;
+
+    const restore = (focusDisplay) => {
+      closed = true;
+      delete cell.dataset.editing;
+      editor.remove();
+      display.hidden = false;
+      if (focusDisplay) display.focus();
+    };
+
+    const cancel = (focusDisplay) => {
+      if (closed) return;
+      restore(focusDisplay);
+    };
+
+    const commit = async (focusDisplay) => {
+      if (closed) return;
+      const next = editor.value.trim();
+      if (field === 'finding' && !next) {
+        toast('Finding cannot be empty', 'error');
+        editor.focus();
+        return;
+      }
+      if (next === original.trim()) {
+        restore(focusDisplay);
+        return;
+      }
+      closed = true;
+      editor.disabled = true;
+      try {
+        const updated = await api(`/api/issues/${issue.id}`, {
+          method: 'PATCH',
+          body: { [field]: next },
+        });
+        const stored = state.issues.find((item) => item.id === issue.id);
+        if (stored) Object.assign(stored, updated);
+        const text = String(updated[field] || '');
+        display.textContent = text || config.empty;
+        display.title = text;
+        display.classList.toggle('is-empty', !text);
+        restore(focusDisplay);
+        if (state.filters.q.trim()) renderIssues();
+        toast(`Updated ${updated.ref}`, 'success');
+      } catch (err) {
+        restore(focusDisplay);
+        toast(err.message, 'error');
+      }
+    };
+
+    editor.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        cancel(true);
+        return;
+      }
+      const save = event.key === 'Enter'
+        && (!config.multiline || event.metaKey || event.ctrlKey);
+      if (save) {
+        event.preventDefault();
+        commit(true);
+      }
+    });
+    if (config.multiline) {
+      editor.addEventListener('input', () => autosizeDetails(editor));
+    }
+    editor.addEventListener('blur', () => {
+      if (closed) return;
+      if (field === 'finding' && !editor.value.trim()) {
+        cancel(false);
+        toast('Finding cannot be empty', 'error');
+        return;
+      }
+      commit(false);
+    });
   }
 
   function makeChip(issue, field) {

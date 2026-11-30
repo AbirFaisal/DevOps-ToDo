@@ -134,18 +134,65 @@ def main():
                 assert chip["width"] == "1px", chip
                 assert chip["border"] == chip["color"], chip
 
+            # Inline edit the finding by clicking its text.
+            row.locator(".finding-text").click()
+            finding_editor = row.locator("input.cell-editor")
+            assert finding_editor.input_value() == "Disk almost full on db-1"
+            assert page.locator(".modal").count() == 0
+            finding_editor.fill("Disk almost full on db-1 (94%)")
+            finding_editor.press("Enter")
+            page.wait_for_selector(
+                "#issues-body tr:first-child .finding-text"
+                ":has-text('Disk almost full on db-1 (94%)')"
+            )
+            assert page.locator(".modal").count() == 0
+
+            # Escape cancels an inline edit without saving.
+            row.locator(".finding-text").click()
+            row.locator("input.cell-editor").fill("Discarded text")
+            page.keyboard.press("Escape")
+            assert row.locator("input.cell-editor").count() == 0
+            assert "Discarded text" not in row.inner_text()
+
+            # A blank finding is rejected and the editor stays open.
+            row.locator(".finding-text").click()
+            row.locator("input.cell-editor").fill("   ")
+            row.locator("input.cell-editor").press("Enter")
+            assert row.locator("input.cell-editor").count() == 1
+            page.keyboard.press("Escape")
+
+            # Inline edit the details; Enter adds a line, Ctrl+Enter saves.
+            row.locator(".details-text").click()
+            details_editor = row.locator("textarea.cell-editor")
+            assert details_editor.input_value() == "df -h on db-1\nroot is at 94%"
+            details_editor.fill("df -h on db-1\nroot is at 96%")
+            details_editor.press("Control+Enter")
+            page.wait_for_selector(
+                "#issues-body tr:first-child .details-text:has-text('root is at 96%')"
+            )
+            assert "\n" in row.locator("td.col-repro").inner_text()
+
+            # Clicking away also saves.
+            row.locator(".details-text").click()
+            row.locator("textarea.cell-editor").fill("df -h on db-1\nroot is at 97%")
+            page.click("#board-title")
+            page.wait_for_selector(
+                "#issues-body tr:first-child .details-text:has-text('root is at 97%')"
+            )
+
             # Inline severity chip change.
             row.locator(".ldoc-chip").first.click()
             page.wait_for_selector(".chip-pop")
             page.click(".chip-pop .chip-option:has-text('Critical')")
             page.wait_for_selector("#issues-body tr:first-child .ldoc-chip:has-text('Critical')")
 
-            # Edit through the modal.
-            page.click("#issues-body tr:first-child .issue-link")
+            # The pencil still opens the full editor.
+            page.click('#issues-body tr:first-child .row-actions button[aria-label="Edit INFRA-1"]')
             page.wait_for_selector(".modal")
             page.fill(".modal input[name=finding]", "Disk almost full on db-1 (94%)")
+            page.select_option(".modal select[name=status]", "In progress")
             page.click(".modal-foot button:has-text('Save changes')")
-            page.wait_for_selector("text=Disk almost full on db-1 (94%)")
+            page.wait_for_selector("#issues-body tr:first-child .ldoc-chip:has-text('In progress')")
 
             # Search and filter.
             page.fill("#search-input", "db-1")
@@ -170,6 +217,16 @@ def main():
             page.select_option("#status-filter", "Fixed")
             assert page.locator("#issues-body tr").count() == 1
             page.select_option("#status-filter", "")
+
+            # Committing one cell by clicking another cell keeps both usable.
+            row.locator(".finding-text").click()
+            row.locator("input.cell-editor").fill("Disk almost full on db-1 (95%)")
+            page.locator("#issues-body tr").nth(1).locator(".details-text").click()
+            assert page.locator("#issues-body tr").nth(1).locator("textarea.cell-editor").count() == 1
+            page.keyboard.press("Escape")
+            page.wait_for_selector(
+                "#issues-body tr:first-child .finding-text:has-text('(95%)')"
+            )
 
             page.screenshot(path=str(shots / "board-desktop.png"), full_page=True)
 
@@ -235,6 +292,16 @@ def main():
             page.fill(".modal input[name=finding]", "Bob found the cache stampede")
             page.click(".modal-foot button:has-text('Create issue')")
             page.wait_for_selector("text=INFRA-3")
+
+            # Empty details show a clickable placeholder.
+            bob_row = page.locator("#issues-body tr").last
+            assert bob_row.locator(".details-text").inner_text() == "—"
+            bob_row.locator(".details-text").click()
+            bob_row.locator("textarea.cell-editor").fill("cache stampede on login")
+            bob_row.locator("textarea.cell-editor").press("Control+Enter")
+            page.wait_for_selector(
+                "#issues-body tr:last-child .details-text:has-text('cache stampede on login')"
+            )
 
             # Admin backup download and restore.
             page.click("#user-menu-btn")
